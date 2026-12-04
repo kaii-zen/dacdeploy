@@ -111,7 +111,8 @@ dacdeploy login -E prod               # the login that can write, used by apply
 ```
 
 Logins are saved per server, so every environment on that server uses them. `plan` and `extract` prefer the read-only
-login and fall back to the one that can write.
+login and fall back to the one that can write. A login is saved under its server's network address, so a server named
+`(local)` or `(localdb)\…` needs its address instead, such as `localhost`, or a configured `User` and `Password`.
 
 ## Use
 

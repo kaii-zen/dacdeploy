@@ -43,3 +43,39 @@ public sealed record DatabaseEnvironment(
     /// <summary>The configured environments' names, for messages: "prod, test".</summary>
     public static string Known(IConfiguration configuration) => string.Join(", ", Names(configuration));
 }
+
+/// <summary>
+/// A server's name as SQL Server clients write it: <c>host</c>, <c>host,port</c> or <c>host\instance</c>, optionally
+/// after <c>tcp:</c>.
+/// </summary>
+public static class ServerName
+{
+    /// <summary>
+    /// The <c>sqlserver://host:port/instance</c> URL other SQL Server tools use for <paramref name="server"/>, or none
+    /// for a name without a network address, such as <c>(local)</c>.
+    /// </summary>
+    public static Uri? Url(string server)
+    {
+        var name = server.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase) ? server[4..] : server;
+        var port = -1;
+        if (name.Split(',') is [var beforePort, var portNumber])
+        {
+            if (!int.TryParse(portNumber, out port))
+            {
+                return null;
+            }
+
+            name = beforePort;
+        }
+
+        var (host, instance) = name.Split('\\') is [var beforeInstance, var instanceName] ? (beforeInstance, instanceName) : (name, "");
+        try
+        {
+            return host.Length > 0 ? new UriBuilder("sqlserver", host, port, instance).Uri : null;
+        }
+        catch (Exception e) when (e is UriFormatException or ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+    }
+}

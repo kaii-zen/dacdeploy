@@ -492,18 +492,16 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
     /// <summary>Stops at once when the server can't be reached, instead of DacFx retrying for minutes.</summary>
     private static void RequireReachable(string server)
     {
-        if (server.Contains('\\'))
+        // A named instance's port isn't known in advance, and a name such as (local) has no network address.
+        if (ServerName.Url(server) is not { AbsolutePath: "/" } url)
         {
-            return; // A named instance: its port isn't known in advance.
+            return;
         }
 
-        var separator = server.IndexOf(',');
-        var hostName = separator < 0 ? server : server[..separator];
-        var port = separator < 0 ? 1433 : int.Parse(server[(separator + 1)..]);
         try
         {
             using var client = new TcpClient();
-            if (!client.ConnectAsync(hostName, port).Wait(TimeSpan.FromSeconds(5)))
+            if (!client.ConnectAsync(url.IdnHost, url.Port < 0 ? 1433 : url.Port).Wait(TimeSpan.FromSeconds(5)))
             {
                 throw new SocketException();
             }
