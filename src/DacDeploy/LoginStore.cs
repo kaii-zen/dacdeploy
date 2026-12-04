@@ -12,39 +12,42 @@ public interface ILoginStore
 
 /// <summary>
 /// The OS credential store, through Git Credential Manager's implementation: Keychain on macOS, Credential Manager on
-/// Windows, Secret Service on Linux. Entries are named <c>dacdeploy://login/&lt;server&gt;</c> and
-/// <c>dacdeploy://login/&lt;server&gt;/read-only</c>: a login belongs to the server, so every environment on it finds it.
+/// Windows, Secret Service on Linux. A login is saved under its server's URL, <c>sqlserver://host:port/instance</c>, so
+/// every environment on that server finds it: in the <c>dacdeploy</c> namespace, and the read-only login in
+/// <c>dacdeploy-read-only</c>.
 /// </summary>
-public sealed class OsLoginStore : ILoginStore
+/// <param name="open">Opens the credential store's namespace with the given name.</param>
+public sealed class OsLoginStore(Func<string, ICredentialStore> open) : ILoginStore
 {
     // Opened on first use, so commands that read no login never touch the store.
-    private readonly Lazy<ICredentialStore> store;
+    private readonly Lazy<ICredentialStore> logins = new(() => open("dacdeploy"));
+    private readonly Lazy<ICredentialStore> readOnlyLogins = new(() => open("dacdeploy-read-only"));
 
-    public OsLoginStore() => store = new(() => CredentialManager.Create("dacdeploy"));
-
-    /// <summary>Logins kept in <paramref name="store"/> instead of the OS credential store.</summary>
-    public OsLoginStore(ICredentialStore store) => this.store = new(store);
+    public OsLoginStore() : this(CredentialManager.Create) { }
 
     public Login? Get(string server, bool readOnly) =>
-        store.Value.Get(Service(server, readOnly), account: null) is { } credential
+        ServerName.Url(server) is { } url && Store(readOnly).Get(Service(url), account: null) is { } credential
             ? new Login(credential.Account, credential.Password)
             : null;
 
+    /// <exception cref="ToolException">The server's name has no network address to save the login under.</exception>
     public void Save(string server, bool readOnly, Login login)
     {
-        var service = Service(server, readOnly);
+        var url = ServerName.Url(server) ?? throw new ToolException(
+            $"Can't save a login for {server}: name the server by its network address, such as localhost, or configure the environment's {(readOnly ? "ReadOnlyUser and ReadOnlyPassword" : "User and Password")}.");
+        var store = Store(readOnly);
+        var service = Service(url);
         // The store keys entries by user name too: drop the ones saved before, so only this login is found.
-        foreach (var account in store.Value.GetAccounts(service).Where(account => account != login.User))
+        foreach (var account in store.GetAccounts(service).Where(account => account != login.User))
         {
-            store.Value.Remove(service, account);
+            store.Remove(service, account);
         }
 
-        store.Value.AddOrUpdate(service, login.User, login.Password);
+        store.AddOrUpdate(service, login.User, login.Password);
     }
 
-    // Absolute URIs, which Credential Manager requires on Windows. It matches entries by scheme, host, port and path, so
-    // the server goes in the path, escaped, and the read-only login one segment further: "db/read-only" never answers
-    // for "db".
-    private static string Service(string server, bool readOnly) =>
-        $"dacdeploy://login/{Uri.EscapeDataString(server)}{(readOnly ? "/read-only" : "")}";
+    private ICredentialStore Store(bool readOnly) => (readOnly ? readOnlyLogins : logins).Value;
+
+    // Without the empty path's slash, as the URL is written: sqlserver://localhost:1433.
+    private static string Service(Uri url) => url.AbsoluteUri.TrimEnd('/');
 }

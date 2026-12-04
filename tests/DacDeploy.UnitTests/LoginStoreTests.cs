@@ -2,19 +2,44 @@ using GitCredentialManager;
 
 namespace DacDeploy.UnitTests;
 
-/// <summary>Logins saved and found again through <see cref="OsLoginStore"/>, on a store that names entries as Windows does.</summary>
+/// <summary>Logins saved and found again through <see cref="OsLoginStore"/>, on a store that works as Windows' does.</summary>
 public class LoginStoreTests
 {
-    private readonly UriNamedStore store = new();
+    private readonly WindowsCredentials credentials = new();
+    private readonly OsLoginStore logins;
+
+    public LoginStoreTests() => logins = new OsLoginStore(credentials.Open);
+
+    [Theory]
+    [InlineData("db.example.com", "dacdeploy:sqlserver://db.example.com")]
+    [InlineData("localhost,1433", "dacdeploy:sqlserver://localhost:1433")]
+    [InlineData(@"host\instance", "dacdeploy:sqlserver://host/instance")]
+    [InlineData(@"host\instance,50000", "dacdeploy:sqlserver://host:50000/instance")]
+    [InlineData("tcp:DB.example.com,1433", "dacdeploy:sqlserver://db.example.com:1433")]
+    [InlineData("[::1],1433", "dacdeploy:sqlserver://[::1]:1433")]
+    [InlineData(".", "dacdeploy:sqlserver://.")]
+    public void Save_NamesTheLoginByItsServersUrl(string server, string name)
+    {
+        logins.Save(server, readOnly: false, new Login("deployer", "secret"));
+
+        credentials.Names.Should().Equal(name);
+    }
+
+    [Fact]
+    public void Save_TheReadOnlyLogin_NamesItInItsOwnNamespace()
+    {
+        logins.Save("localhost,1433", readOnly: true, new Login("reader", "secret"));
+
+        credentials.Names.Should().Equal("dacdeploy-read-only:sqlserver://localhost:1433");
+    }
 
     [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("localhost,1433")]
     [InlineData(@"host\instance")]
+    [InlineData(".")]
     public void Get_ASavedLogin_GivesItBack(string server)
     {
-        var logins = new OsLoginStore(store);
-
         logins.Save(server, readOnly: false, new Login("deployer", "secret"));
         logins.Save(server, readOnly: true, new Login("reader", "secret too"));
 
@@ -23,10 +48,30 @@ public class LoginStoreTests
     }
 
     [Fact]
+    public void Get_EachServerAndRole_GivesItsOwnLogin()
+    {
+        string[] servers = [".", "read-only", "localhost", "localhost,1433", @"localhost\instance"];
+        bool[] roles = [false, true];
+        foreach (var server in servers)
+        {
+            foreach (var readOnly in roles)
+            {
+                logins.Save(server, readOnly, new Login($"{server} {readOnly}", "secret"));
+            }
+        }
+
+        foreach (var server in servers)
+        {
+            foreach (var readOnly in roles)
+            {
+                logins.Get(server, readOnly).Should().Be(new Login($"{server} {readOnly}", "secret"), $"{server} (read-only: {readOnly})");
+            }
+        }
+    }
+
+    [Fact]
     public void Get_TheReadOnlyLogin_IsNeverTheLoginThatCanWrite()
     {
-        var logins = new OsLoginStore(store);
-
         logins.Save("localhost,1433", readOnly: false, new Login("deployer", "secret"));
 
         logins.Get("localhost,1433", readOnly: true).Should().BeNull();
@@ -35,50 +80,73 @@ public class LoginStoreTests
     [Fact]
     public void Save_AnotherUser_ReplacesTheLoginSavedBefore()
     {
-        var logins = new OsLoginStore(store);
-
         logins.Save("localhost,1433", readOnly: false, new Login("deployer", "secret"));
         logins.Save("localhost,1433", readOnly: false, new Login("other", "other secret"));
 
         logins.Get("localhost,1433", readOnly: false).Should().Be(new Login("other", "other secret"));
-        store.Count.Should().Be(1);
+        credentials.Names.Should().ContainSingle();
     }
 
-    /// <summary>
-    /// Entries in memory, named and matched as Windows Credential Manager does: a name must be an absolute URI, and two
-    /// names match when their scheme, host, port and path do.
-    /// </summary>
-    private sealed class UriNamedStore : ICredentialStore
+    [Theory]
+    [InlineData("(local)")]
+    [InlineData(@"(localdb)\MSSQLLocalDB")]
+    public void Save_AServerWithoutANetworkAddress_SaysToNameItsAddress(string server)
     {
-        private readonly List<(Uri Service, string Account, string Secret)> entries = [];
+        var save = () => logins.Save(server, readOnly: false, new Login("deployer", "secret"));
 
-        public int Count => entries.Count;
+        save.Should().Throw<ToolException>().WithMessage($"Can't save a login for {server}: *localhost*");
+        credentials.Names.Should().BeEmpty();
+    }
 
-        public IList<string> GetAccounts(string service) => Matching(service, account: null).Select(entry => entry.Account).ToList();
+    [Fact]
+    public void Get_AServerWithoutANetworkAddress_FindsNoLogin() =>
+        logins.Get("(local)", readOnly: false).Should().BeNull();
 
-        public ICredential? Get(string service, string? account) =>
-            Matching(service, account).Select(entry => new Credential(entry.Account, entry.Secret)).FirstOrDefault();
+    /// <summary>
+    /// Credential Manager on Windows, as Git Credential Manager uses it, in memory: an entry is named by its namespace
+    /// and an absolute URI, and a lookup finds the entries in its namespace whose URI has the same scheme, host, port
+    /// and path.
+    /// </summary>
+    private sealed class WindowsCredentials
+    {
+        private readonly List<(string Namespace, Uri Service, string Account, string Secret)> entries = [];
 
-        public void AddOrUpdate(string service, string account, string secret)
+        public IEnumerable<string> Names => entries.Select(entry => $"{entry.Namespace}:{entry.Service.OriginalString}");
+
+        public ICredentialStore Open(string @namespace) => new Store(this, @namespace);
+
+        private sealed class Store(WindowsCredentials credentials, string @namespace) : ICredentialStore
         {
-            var name = new Uri(service, UriKind.Absolute);
-            entries.RemoveAll(entry => Same(entry.Service, name) && entry.Account == account);
-            entries.Add((name, account, secret));
+            public IList<string> GetAccounts(string service) => [.. Matching(service, account: null).Select(entry => entry.Account)];
+
+            public ICredential? Get(string service, string? account) =>
+                Matching(service, account).Select(entry => new Credential(entry.Account, entry.Secret)).FirstOrDefault();
+
+            public void AddOrUpdate(string service, string account, string secret)
+            {
+                var name = new Uri(service, UriKind.Absolute);
+                credentials.entries.RemoveAll(entry => Same(entry, name) && entry.Account == account);
+                credentials.entries.Add((@namespace, name, account, secret));
+            }
+
+            public bool Remove(string service, string account)
+            {
+                var matching = Matching(service, account);
+                return credentials.entries.RemoveAll(matching.Contains) > 0;
+            }
+
+            private List<(string Namespace, Uri Service, string Account, string Secret)> Matching(string service, string? account) =>
+                Uri.TryCreate(service, UriKind.Absolute, out var name)
+                    ? [.. credentials.entries.Where(entry => Same(entry, name) && (account is null || entry.Account == account))]
+                    : [];
+
+            private bool Same((string Namespace, Uri Service, string Account, string Secret) entry, Uri name) =>
+                entry.Namespace == @namespace
+                && string.Equals(entry.Service.Scheme, name.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(entry.Service.Host, name.Host, StringComparison.OrdinalIgnoreCase)
+                && entry.Service.Port == name.Port
+                && string.Equals(entry.Service.AbsolutePath, name.AbsolutePath, StringComparison.OrdinalIgnoreCase);
         }
-
-        public bool Remove(string service, string account) =>
-            entries.RemoveAll(entry => Matching(service, account).Contains(entry)) > 0;
-
-        private List<(Uri Service, string Account, string Secret)> Matching(string service, string? account) =>
-            Uri.TryCreate(service, UriKind.Absolute, out var name)
-                ? entries.Where(entry => Same(entry.Service, name) && (account is null || entry.Account == account)).ToList()
-                : [];
-
-        private static bool Same(Uri a, Uri b) =>
-            string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
-            && a.Port == b.Port
-            && string.Equals(a.AbsolutePath, b.AbsolutePath, StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed record Credential(string Account, string Password) : ICredential;
