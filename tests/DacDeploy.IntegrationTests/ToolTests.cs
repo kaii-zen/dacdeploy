@@ -261,8 +261,8 @@ public sealed class ToolTests(SampleDatabaseFixture fixture) : IDisposable
         await database.CreateAsync();
         Run("plan", "--out", PlanFile).ExitCode.Should().Be(0);
         // The database changes after the review: the reference data now looks run, so Publish's plan leaves it out.
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(
-            Path.Combine(SampleDatabaseFixture.Directory, "Data", "Settings.sql"), TestContext.Current.CancellationToken)));
+        var hash = DataScriptRecord.Hash(await File.ReadAllBytesAsync(
+            Path.Combine(SampleDatabaseFixture.Directory, "Data", "Settings.sql"), TestContext.Current.CancellationToken));
         await database.ExecuteAsync($"EXEC sys.sp_addextendedproperty @name = N'{SettingsRecord}', @value = N'{hash}'");
 
         var apply = Run("apply", "--plan", PlanFile);

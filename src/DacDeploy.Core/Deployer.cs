@@ -149,6 +149,7 @@ public sealed class Deployer(DeploymentFiles files)
             ReferenceData = Files(report, DataScriptSlot.Data),
             MigrationsAfter = Files(report, DataScriptSlot.After),
             RecordsToRename = [.. report.RecordsToRename.Select(rename => $"{rename.Older} → {rename.Name}")],
+            RecordsToRehash = [.. report.RecordsToRehash],
             Sql = result.DatabaseScript ?? "",
             Fingerprint = fingerprint,
         };

@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace DacDeploy.IntegrationTests;
 
 /// <summary>
@@ -67,13 +70,34 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task Plan_ForADatabaseWithRecordsOfOtherLineEndings_RehashesThem_AndRunsNothingAgain()
+    {
+        var database = await DeployedDatabaseAsync();
+        // As an older dacdeploy recorded Settings.sql from a checkout with "\r\n" line endings: the SHA-256 of those bytes.
+        var settings = await File.ReadAllTextAsync(Path.Combine(SampleDatabaseFixture.Directory, "Data", "Settings.sql"), TestContext.Current.CancellationToken);
+        var older = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings.ReplaceLineEndings("\r\n"))));
+        await database.ExecuteAsync($"EXEC sys.sp_updateextendedproperty @name = N'dacdeploy:data:Settings.sql', @value = N'{older}';");
+
+        var plan = Deployer.Plan(database.Target);
+
+        plan.Changed.Should().BeTrue();
+        plan.RecordsToRehash.Should().Equal("dacdeploy:data:Settings.sql");
+        plan.ReferenceData.Should().BeEmpty();
+        plan.SchemaChanges.Should().BeEmpty();
+
+        Deployer.Apply(database.Target, plan);
+
+        Deployer.Plan(database.Target).Changed.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Apply_RefusesAPlanTheDatabaseHasMovedOnFrom()
     {
         var database = await EmptyDatabaseAsync();
         var plan = Deployer.Plan(database.Target);
         // The reference data now looks run, so Publish's plan leaves it out: not the plan that was reviewed.
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(
-            Path.Combine(SampleDatabaseFixture.Directory, "Data", "Settings.sql"), TestContext.Current.CancellationToken)));
+        var hash = DataScriptRecord.Hash(await File.ReadAllBytesAsync(
+            Path.Combine(SampleDatabaseFixture.Directory, "Data", "Settings.sql"), TestContext.Current.CancellationToken));
         await database.ExecuteAsync($"EXEC sys.sp_addextendedproperty @name = N'dacdeploy:data:Settings.sql', @value = N'{hash}'");
 
         var apply = () => Deployer.Apply(database.Target, plan);

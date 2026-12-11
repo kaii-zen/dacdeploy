@@ -82,6 +82,10 @@ Each script's record on the database names its kind and its path under the item'
 (`dacdeploy:data:lookups/Countries.sql`), so moving a folder changes no record. A record named the way dacdeploy 0.1
 named them (`DataScripts:Data/Countries.sql`) is renamed by the next deploy, which lists it in its plan.
 
+A script runs, and its record holds its SHA-256, with its `\r\n` line endings read as `\n`, so a checkout on Windows
+and one on macOS or Linux agree. dacdeploy 0.2.1 and earlier hashed the file's bytes, line endings included; the next
+deploy rehashes such a record, and lists it in its plan, without running its script again.
+
 ### Your own environments, and environment variables
 
 Each source overrides the one before: `dacdeploy.json`, then your user secrets, then environment variables prefixed

@@ -43,6 +43,12 @@ public sealed record Plan(PlanTarget Target)
     /// <summary>Records named the older way, renamed as this deployment runs ("DataScripts:Data/x.sql → dacdeploy:data:x.sql").</summary>
     public IReadOnlyList<string> RecordsToRename { get; init; } = [];
 
+    /// <summary>
+    /// Records holding the hash an older dacdeploy took of their file's bytes, line endings included, rehashed as this
+    /// deployment runs ("dacdeploy:data:x.sql").
+    /// </summary>
+    public IReadOnlyList<string> RecordsToRehash { get; init; } = [];
+
     public string Sql { get; init; } = "";
 
     /// <summary><see cref="PlanCheck"/>'s fingerprint of the plan; applying refuses a plan without it.</summary>
@@ -50,12 +56,13 @@ public sealed record Plan(PlanTarget Target)
 
     public bool Changed =>
         SchemaChanges.Count > 0 || MigrationsBefore.Count > 0 || ReferenceData.Count > 0 || MigrationsAfter.Count > 0
-        || RecordsToRename.Count > 0;
+        || RecordsToRename.Count > 0 || RecordsToRehash.Count > 0;
 
     /// <summary>The plan's lists, titled, in the order the plan does them; then what the target has that the project doesn't.</summary>
     public IReadOnlyList<(string Title, IReadOnlyList<string> Items)> Sections =>
     [
         ("Records to rename from their older names", RecordsToRename),
+        ("Records to rehash so line endings don't count", RecordsToRehash),
         ("Migrations to run before the schema changes", MigrationsBefore),
         ("Schema changes", SchemaChanges),
         ("Reference data to update", ReferenceData),
