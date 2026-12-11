@@ -69,7 +69,7 @@ public static class DataScriptRecord
 
     /// <summary>
     /// What a record holds: the SHA-256 of <paramref name="file"/> with each "\r\n" as "\n", so checkouts with either
-    /// line endings record the same. A file with "\n" line endings hashes as its bytes do.
+    /// line endings record the same. A file with "\n" line endings, or with a NUL byte, hashes as its bytes do.
     /// </summary>
     public static string Hash(byte[] file) => Sha256(WithNewlines(Latin1(file)));
 
@@ -83,7 +83,7 @@ public static class DataScriptRecord
         var newlines = WithNewlines(bytes);
         return new HashSet<string>(StringComparer.Ordinal)
         {
-            Sha256(bytes), Sha256(newlines), Sha256(newlines.Replace("\n", "\r\n", StringComparison.Ordinal)),
+            Sha256(bytes), Sha256(newlines), Sha256(WithCrLf(newlines)),
         };
     }
 
@@ -91,7 +91,16 @@ public static class DataScriptRecord
     // writes it back, whatever the file's encoding.
     private static string Latin1(byte[] file) => Encoding.Latin1.GetString(file);
 
-    private static string WithNewlines(string bytes) => bytes.Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string WithNewlines(string bytes) =>
+        Converts(bytes) ? bytes.Replace("\r\n", "\n", StringComparison.Ordinal) : bytes;
+
+    private static string WithCrLf(string bytes) => Converts(bytes) ? bytes.Replace("\n", "\r\n", StringComparison.Ordinal) : bytes;
+
+    /// <summary>
+    /// Whether a checkout converts the file's line endings: as git does, not when it has a NUL byte, as a file in UTF-16
+    /// does, where the bytes of "\r\n" can be halves of other characters.
+    /// </summary>
+    private static bool Converts(string bytes) => !bytes.Contains('\0', StringComparison.Ordinal);
 
     private static string Sha256(string bytes) => Convert.ToHexString(SHA256.HashData(Encoding.Latin1.GetBytes(bytes)));
 }

@@ -65,6 +65,16 @@ public sealed class DataScriptRecordTests
     }
 
     [Fact]
+    public void AFileWithANulByte_IsHashedAsItsBytes()
+    {
+        // UTF-16, where the bytes of "\r\n" can be halves of other characters: U+0A0D is 0D 0A.
+        var file = Encoding.Unicode.GetBytes("SELECT N'਍';\r\n");
+
+        DataScriptRecord.Hash(file).Should().Be(Sha256(file));
+        DataScriptRecord.OlderHashes(file).Should().BeEquivalentTo([Sha256(file)]);
+    }
+
+    [Fact]
     public void OlderHashes_OfAnEditedFile_DontHoldTheOriginals()
     {
         var original = Bytes("SELECT 1;\r\nGO\r\n");
