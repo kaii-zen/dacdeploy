@@ -59,6 +59,20 @@ public class PlanFileTests
     }
 
     [Fact]
+    public void Write_APlanThatUpdatesRecords_ReadsBackTheSame()
+    {
+        var plan = new Plan(Target)
+        {
+            RecordsToRename = ["DataScripts:Data/Settings.sql → dacdeploy:data:Settings.sql"],
+            RecordsToRehash = ["dacdeploy:migration:20261121-backfill.sql#post"],
+            ReferenceData = ["Settings.sql"],
+            Fingerprint = "AB",
+        };
+
+        PlanFile.Read(PlanFile.Write(plan), "release.plan.sql", Target).Should().BeEquivalentTo(plan);
+    }
+
+    [Fact]
     public void Read_APlanSavedWithWindowsLineEndings_StillChecksOut()
     {
         var plan = PlanFile.Read(Saved("full").ReplaceLineEndings("\r\n"), "full.plan.sql", Target);

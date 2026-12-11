@@ -1,8 +1,12 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace DacDeploy.UnitTests;
 
 /// <summary>
 /// How a data script's record on the database is named: after the script's kind and its path inside its folder, never
-/// after where the folder is, so the folder can move; and how a record named the older way translates.
+/// after where the folder is, so the folder can move; and how a record named the older way translates. And what it
+/// holds: the file's hash, the same from a checkout with either line endings.
 /// </summary>
 public sealed class DataScriptRecordTests
 {
@@ -35,4 +39,40 @@ public sealed class DataScriptRecordTests
     [InlineData("MS_Description", false)]
     public void IsRecord_KnowsBothForms(string name, bool isRecord) =>
         DataScriptRecord.IsRecord(name).Should().Be(isRecord);
+
+    [Fact]
+    public void Hash_IsTheSameWithEitherLineEndings() =>
+        DataScriptRecord.Hash(Bytes("SELECT 1;\r\nGO\r\n")).Should().Be(DataScriptRecord.Hash(Bytes("SELECT 1;\nGO\n")));
+
+    [Fact]
+    public void Hash_OfAFileWithNewlineLineEndings_IsTheSha256OfItsBytes()
+    {
+        var file = Bytes("SELECT 1;\nGO\n");
+
+        DataScriptRecord.Hash(file).Should().Be(Sha256(file));
+    }
+
+    [Theory]
+    [InlineData("SELECT 1;\nGO\n")]
+    [InlineData("SELECT 1;\r\nGO\r\n")]
+    [InlineData("SELECT 1;\r\nGO\n")]
+    public void OlderHashes_AreTheFilesBytesFromACheckoutWithEitherLineEndings(string text)
+    {
+        var file = Bytes(text);
+
+        DataScriptRecord.OlderHashes(file).Should().Contain(
+            [Sha256(file), Sha256(Bytes(text.ReplaceLineEndings("\n"))), Sha256(Bytes(text.ReplaceLineEndings("\r\n")))]);
+    }
+
+    [Fact]
+    public void OlderHashes_OfAnEditedFile_DontHoldTheOriginals()
+    {
+        var original = Bytes("SELECT 1;\r\nGO\r\n");
+
+        DataScriptRecord.OlderHashes(Bytes("SELECT 2;\r\nGO\r\n")).Should().NotContain(Sha256(original));
+    }
+
+    private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
+
+    private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 }

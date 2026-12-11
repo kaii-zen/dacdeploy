@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace DacDeploy.IntegrationTests;
 
 /// <summary>
@@ -91,6 +94,36 @@ public class DataScriptTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task OneOff_RunFromACheckoutWithOtherLineEndings_DoesntCountAsChanged()
+    {
+        const string path = "Migrations/20990101-line-endings.sql";
+        var sql = $"{Log}\nGO\n{Insert("line-endings")}";
+        await database.DeployAsync(Script(path, sql.ReplaceLineEndings("\r\n")));
+
+        await database.DeployAsync(Script(path, sql.ReplaceLineEndings("\n")));
+
+        (await RunsAsync("line-endings")).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task OneOff_RecordedByAnOlderDacdeployWithOtherLineEndings_IsRehashed_AndDoesntRunAgain()
+    {
+        const string path = "Migrations/20990101-older-hash.sql";
+        const string record = "dacdeploy:migration:20990101-older-hash.sql#post";
+        var sql = $"{Log}\nGO\n{Insert("older-hash")}".ReplaceLineEndings("\n");
+        await database.DeployAsync(Script(path, sql));
+        // As an older dacdeploy recorded it from a checkout with "\r\n" line endings: the SHA-256 of those bytes.
+        var older = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql.ReplaceLineEndings("\r\n"))));
+        await database.ExecuteAsync($"EXEC sys.sp_updateextendedproperty @name = N'{record}', @value = N'{older}';");
+
+        await database.DeployAsync(Script(path, sql));
+
+        (await RunsAsync("older-hash")).Should().ContainSingle();
+        (await database.ScalarAsync<string>($"SELECT CAST(value AS NVARCHAR(64)) FROM sys.extended_properties WHERE class = 0 AND name = N'{record}'"))
+            .Should().Be(DataScriptRecord.Hash(Encoding.UTF8.GetBytes(sql)));
+    }
+
+    [Fact]
     public async Task OneOff_WithAnUnknownDirective_StopsTheDeploy()
     {
         var deploy = () => database.DeployAsync(Script("Migrations/20990101-typo.sql", "--# before\nSELECT 1;"));
@@ -148,6 +181,18 @@ public class DataScriptTests(SampleDatabaseFixture fixture)
         await database.DeployAsync(Script(path, $"{Log}\nGO\n{Insert("reference", "second")}"));
 
         (await RunsAsync("reference")).Should().Equal("first", "second");
+    }
+
+    [Fact]
+    public async Task ReferenceData_RunFromACheckoutWithOtherLineEndings_DoesntRunAgain()
+    {
+        const string path = "Data/zz-test-line-endings.sql";
+        var sql = $"{Log}\nGO\n{Insert("reference-line-endings")}";
+        await database.DeployAsync(Script(path, sql.ReplaceLineEndings("\r\n")));
+
+        await database.DeployAsync(Script(path, sql.ReplaceLineEndings("\n")));
+
+        (await RunsAsync("reference-line-endings")).Should().ContainSingle();
     }
 
     [Fact]

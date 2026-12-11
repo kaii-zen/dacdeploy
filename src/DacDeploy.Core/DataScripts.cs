@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using Microsoft.SqlServer.Dac.Deployment;
 using Microsoft.SqlServer.Dac.Model;
@@ -16,9 +15,10 @@ namespace DacDeploy;
 /// </para>
 /// <para>
 /// Each part runs with its record, in the deployment's one transaction (see <see cref="RequireAllInTransaction"/>): an
-/// extended property on the database, named after the part (<see cref="DataScriptRecord"/>), holding the file's SHA-256.
+/// extended property on the database, named after the part (<see cref="DataScriptRecord"/>), holding the file's hash.
 /// DacFx drops extended properties the project doesn't have; this keeps its own. A record named the older way is renamed
-/// in the same transaction. A one-off whose file changed after a part of it ran stops the deployment.
+/// in the same transaction, and one holding a hash an older dacdeploy took of the same file is rehashed. A one-off whose
+/// file changed after a part of it ran stops the deployment.
 /// </para>
 /// <para>
 /// It takes the scripts from the file <see cref="ManifestArgument"/> names, or else Data/ and Migrations/ in the folder
@@ -47,11 +47,16 @@ public sealed partial class DataScripts : DeploymentPlanModifier
 
     /// <summary>
     /// A part of a script: <paramref name="File"/> is its path under the root ("Migrations/x.sql"), and
-    /// <paramref name="Name"/> its path inside its folder ("x.sql"), which its record names.
+    /// <paramref name="Name"/> its path inside its folder ("x.sql"), which its record names. <paramref name="Hash"/> is
+    /// what its record holds, and <paramref name="OlderHashes"/> what older dacdeploys recorded for the same file.
     /// </summary>
-    private sealed record Part(string File, DataScriptKind Kind, string Name, string? Section, Slot Slot, string Hash, string Sql)
+    private sealed record Part(
+        string File, DataScriptKind Kind, string Name, string? Section, Slot Slot, string Hash, IReadOnlySet<string> OlderHashes, string Sql)
     {
         public string Record => DataScriptRecord.Name(Kind, Name, Section);
+
+        /// <summary>Whether a record holding <paramref name="hash"/> was taken of the file as it is.</summary>
+        public bool Unchanged(string hash) => hash == Hash || OlderHashes.Contains(hash);
     }
 
     [GeneratedRegex(@"^[ \t]*GO[ \t]*(?:--[^\r\n]*)?\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
@@ -97,22 +102,29 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             ? DataScriptManifest.Read(manifest)
             : [.. DataScript.Conventional(root, DataScriptKind.ReferenceData), .. DataScript.Conventional(root, DataScriptKind.Migration)];
         var parts = Parts(scripts, root).ToList();
-        if (parts.FirstOrDefault(p => p.Slot != Slot.Data && recorded.TryGetValue(p.Record, out var hash) && hash != p.Hash) is { } changed)
+        if (parts.FirstOrDefault(p => p.Slot != Slot.Data && recorded.TryGetValue(p.Record, out var hash) && !p.Unchanged(hash)) is { } changed)
         {
             throw new DeploymentFailedException($"{changed.File} changed after it ran. A one-off never changes once it has run anywhere; write a new one.");
         }
 
-        var pending = parts.Where(p => !recorded.ContainsKey(p.Record) || (p.Slot == Slot.Data && recorded[p.Record] != p.Hash)).ToList();
-        if (pending.Count > 0 || older.Count > 0)
+        var pending = parts.Where(p => !recorded.TryGetValue(p.Record, out var hash) || (p.Slot == Slot.Data && !p.Unchanged(hash))).ToList();
+        var rehash = parts.Where(p => recorded.TryGetValue(p.Record, out var hash) && hash != p.Hash && p.Unchanged(hash)).ToList();
+        if (pending.Count > 0 || older.Count > 0 || rehash.Count > 0)
         {
-            // Inside the deployment's one transaction: renamed records and pre parts right after it starts, the others
-            // right before it ends.
+            // Inside the deployment's one transaction: renamed records, then rehashed ones, and pre parts right after it
+            // starts, the others right before it ends.
             var (begin, end) = Transaction(context.PlanHandle, steps);
             var pre = begin.Next;
             foreach (var (olderName, newName, hash) in older.OrderBy(record => record.Older, StringComparer.Ordinal))
             {
                 AddBefore(context.PlanHandle, pre, new DeploymentScriptStep([Rename(olderName, newName, hash)]));
                 report?.AddRename(olderName, newName);
+            }
+
+            foreach (var part in rehash.OrderBy(p => p.Record, StringComparer.Ordinal))
+            {
+                AddBefore(context.PlanHandle, pre, new DeploymentScriptStep([Rehash(part.Record, part.Hash)]));
+                report?.AddRehash(part.Record);
             }
 
             foreach (var part in pending.OrderBy(p => p.Slot).ThenBy(p => p.Name, StringComparer.Ordinal))
@@ -191,6 +203,10 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             EXEC sys.sp_addextendedproperty @name = N'{name.Replace("'", "''")}', @value = N'{hash}';
         """;
 
+    /// <summary>Rewrites a record's hash; it runs after the renames, so the record has its name by then.</summary>
+    private static string Rehash(string name, string hash) =>
+        $"EXEC sys.sp_updateextendedproperty @name = N'{name.Replace("'", "''")}', @value = N'{hash}';";
+
     /// <summary>An extended property's value as the model holds it, a string literal (N'...'), without the quotes.</summary>
     private static string Unquote(string literal) =>
         literal.StartsWith("N'", StringComparison.Ordinal) ? literal[2..^1].Replace("''", "'") : literal.Trim('\'');
@@ -204,7 +220,9 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         foreach (var script in scripts.Where(s => s.Kind == DataScriptKind.ReferenceData).OrderBy(s => s.Name, StringComparer.Ordinal))
         {
             var bytes = File.ReadAllBytes(script.Path);
-            yield return new Part(Relative(root, script.Path), script.Kind, script.Name, null, Slot.Data, Sha256(bytes), File.ReadAllText(script.Path));
+            yield return new Part(
+                Relative(root, script.Path), script.Kind, script.Name, null, Slot.Data, DataScriptRecord.Hash(bytes), DataScriptRecord.OlderHashes(bytes),
+                File.ReadAllText(script.Path));
         }
 
         foreach (var script in scripts.Where(s => s.Kind == DataScriptKind.Migration).OrderBy(s => s.Name, StringComparer.Ordinal))
@@ -212,9 +230,10 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             var file = Relative(root, script.Path);
             RequireDated(file);
             var bytes = File.ReadAllBytes(script.Path);
+            var (hash, olderHashes) = (DataScriptRecord.Hash(bytes), DataScriptRecord.OlderHashes(bytes));
             foreach (var (section, sql) in Sections(file, File.ReadAllText(script.Path)))
             {
-                yield return new Part(file, script.Kind, script.Name, section, section == "pre" ? Slot.Before : Slot.After, Sha256(bytes), sql);
+                yield return new Part(file, script.Kind, script.Name, section, section == "pre" ? Slot.Before : Slot.After, hash, olderHashes, sql);
             }
         }
     }
@@ -265,8 +284,6 @@ public sealed partial class DataScripts : DeploymentPlanModifier
     }
 
     private static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
-
-    private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     /// <summary>The part's batches, then the batch that records it; the deployment's transaction holds them.</summary>
     private static List<string> Batches(Part part)

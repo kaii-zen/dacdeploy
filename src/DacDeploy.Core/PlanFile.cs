@@ -103,11 +103,12 @@ public static partial class PlanFile
         {
             Prune = prune,
             RecordsToRename = lists[0],
-            MigrationsBefore = lists[1],
-            SchemaChanges = lists[2],
-            ReferenceData = lists[3],
-            MigrationsAfter = lists[4],
-            NotInProject = lists[5],
+            RecordsToRehash = lists[1],
+            MigrationsBefore = lists[2],
+            SchemaChanges = lists[3],
+            ReferenceData = lists[4],
+            MigrationsAfter = lists[5],
+            NotInProject = lists[6],
             Sql = sql,
             Fingerprint = fingerprint,
         };

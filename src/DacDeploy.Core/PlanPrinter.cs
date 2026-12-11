@@ -48,8 +48,8 @@ public static partial class PlanPrinter
             }
             else
             {
-                // Scripts run; renamed records change.
-                var mark = Mark(ReferenceEquals(items, plan.RecordsToRename) ? "rename" : "run");
+                // Scripts run; renamed and rehashed records change.
+                var mark = Mark(ReferenceEquals(items, plan.RecordsToRename) || ReferenceEquals(items, plan.RecordsToRehash) ? "update" : "run");
                 foreach (var item in items)
                 {
                     text.Append($"  {mark} {item}\n");
@@ -73,6 +73,7 @@ public static partial class PlanPrinter
             (plan.SchemaChanges.Count, One: "schema change", Many: "schema changes"),
             (Count: scripts, One: "script to run", Many: "scripts to run"),
             (plan.RecordsToRename.Count, One: "record to rename", Many: "records to rename"),
+            (plan.RecordsToRehash.Count, One: "record to rehash", Many: "records to rehash"),
         };
         var done = string.Join(", ", counts.Where(c => c.Count > 0).Select(c => $"{c.Count} {(c.Count == 1 ? c.One : c.Many)}"));
         var summary = done.Length > 0 ? $"{done}." : "Nothing to apply.";

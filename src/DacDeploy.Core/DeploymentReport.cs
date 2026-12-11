@@ -18,6 +18,7 @@ public sealed class DeploymentReport : IDisposable
     private readonly List<string> rewrittenTables = [];
     private readonly List<DataScriptPart> dataScripts = [];
     private readonly List<(string Older, string Name)> recordsToRename = [];
+    private readonly List<string> recordsToRehash = [];
 
     public DeploymentReport() => Open[id] = this;
 
@@ -39,6 +40,9 @@ public sealed class DeploymentReport : IDisposable
     /// <summary><see cref="DataScripts"/>: the records named the older way it renames, with their new names.</summary>
     public IReadOnlyList<(string Older, string Name)> RecordsToRename => recordsToRename;
 
+    /// <summary><see cref="DataScripts"/>: the records holding a hash an older dacdeploy took, which it rehashes.</summary>
+    public IReadOnlyList<string> RecordsToRehash => recordsToRehash;
+
     public void Dispose() => Open.TryRemove(id, out _);
 
     internal void Add(NotInProjectItem item) => notInProject.Add(item);
@@ -46,6 +50,8 @@ public sealed class DeploymentReport : IDisposable
     internal void Add(DataScriptPart part) => dataScripts.Add(part);
 
     internal void AddRename(string older, string name) => recordsToRename.Add((older, name));
+
+    internal void AddRehash(string name) => recordsToRehash.Add(name);
 
     internal void AddRewrittenTable(string table) => rewrittenTables.Add(table);
 

@@ -30,4 +30,13 @@ public class PlanPrinterTests
             .And.Contain("  \u001b[36m>\u001b[0m Settings.sql")
             .And.Contain("    view    [dbo].[OldView]");
     }
+
+    [Fact]
+    public void Show_APlanThatOnlyRehashesRecords_CountsThem()
+    {
+        var plan = new Plan(Target) { RecordsToRehash = ["dacdeploy:data:Settings.sql"], Fingerprint = "AB" };
+
+        PlanPrinter.Show(plan, color: false).Should().EndWith(
+            "\nRecords to rehash so line endings don't count:\n  ~ dacdeploy:data:Settings.sql\n\n1 record to rehash.\n");
+    }
 }
