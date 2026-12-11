@@ -94,6 +94,17 @@ public class DataScriptTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task OneOff_WithWindowsLineEndings_RunsWithNewlines()
+    {
+        // Its record doesn't tell the line endings apart, so neither does what it stores.
+        var sql = $"{Log}\nGO\n{Insert("crlf-text", "first\nsecond")}".ReplaceLineEndings("\r\n");
+
+        await database.DeployAsync(Script("Migrations/20990101-crlf-text.sql", sql));
+
+        (await RunsAsync("crlf-text")).Should().Equal("first\nsecond");
+    }
+
+    [Fact]
     public async Task OneOff_RunFromACheckoutWithOtherLineEndings_DoesntCountAsChanged()
     {
         const string path = "Migrations/20990101-line-endings.sql";

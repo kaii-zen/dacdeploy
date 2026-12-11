@@ -123,7 +123,7 @@ public sealed partial class DataScripts : DeploymentPlanModifier
 
             foreach (var part in rehash.OrderBy(p => p.Record, StringComparer.Ordinal))
             {
-                AddBefore(context.PlanHandle, pre, new DeploymentScriptStep([Rehash(part.Record, part.Hash)]));
+                AddBefore(context.PlanHandle, pre, new DeploymentScriptStep([Rehash(part.Record, recorded[part.Record], part.Hash)]));
                 report?.AddRehash(part.Record);
             }
 
@@ -203,9 +203,15 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             EXEC sys.sp_addextendedproperty @name = N'{name.Replace("'", "''")}', @value = N'{hash}';
         """;
 
-    /// <summary>Rewrites a record's hash; it runs after the renames, so the record has its name by then.</summary>
-    private static string Rehash(string name, string hash) =>
-        $"EXEC sys.sp_updateextendedproperty @name = N'{name.Replace("'", "''")}', @value = N'{hash}';";
+    /// <summary>
+    /// Rewrites a record's hash while it still holds the <paramref name="older"/> one this plan read; it runs after the
+    /// renames, so the record has its name by then.
+    /// </summary>
+    private static string Rehash(string name, string older, string hash) =>
+        $"""
+        IF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 AND name = N'{name.Replace("'", "''")}' AND CAST(value AS NVARCHAR(4000)) = N'{older}')
+            EXEC sys.sp_updateextendedproperty @name = N'{name.Replace("'", "''")}', @value = N'{hash}';
+        """;
 
     /// <summary>An extended property's value as the model holds it, a string literal (N'...'), without the quotes.</summary>
     private static string Unquote(string literal) =>
@@ -222,7 +228,7 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             var bytes = File.ReadAllBytes(script.Path);
             yield return new Part(
                 Relative(root, script.Path), script.Kind, script.Name, null, Slot.Data, DataScriptRecord.Hash(bytes), DataScriptRecord.OlderHashes(bytes),
-                File.ReadAllText(script.Path));
+                Text(script.Path));
         }
 
         foreach (var script in scripts.Where(s => s.Kind == DataScriptKind.Migration).OrderBy(s => s.Name, StringComparer.Ordinal))
@@ -231,7 +237,7 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             RequireDated(file);
             var bytes = File.ReadAllBytes(script.Path);
             var (hash, olderHashes) = (DataScriptRecord.Hash(bytes), DataScriptRecord.OlderHashes(bytes));
-            foreach (var (section, sql) in Sections(file, File.ReadAllText(script.Path)))
+            foreach (var (section, sql) in Sections(file, Text(script.Path)))
             {
                 yield return new Part(file, script.Kind, script.Name, section, section == "pre" ? Slot.Before : Slot.After, hash, olderHashes, sql);
             }
@@ -282,6 +288,9 @@ public sealed partial class DataScripts : DeploymentPlanModifier
 
         return sections;
     }
+
+    /// <summary>A script's text with each "\r\n" as "\n", as its record hashes it, so checkouts with either line endings run the same SQL.</summary>
+    private static string Text(string path) => File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static string Relative(string root, string file) => Path.GetRelativePath(root, file).Replace('\\', '/');
 
