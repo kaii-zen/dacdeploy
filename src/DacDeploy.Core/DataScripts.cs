@@ -117,6 +117,13 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             ? DataScriptManifest.Read(manifest)
             : [.. DataScript.Conventional(root, DataScriptKind.ReferenceData), .. DataScript.Conventional(root, DataScriptKind.Migration)];
         var parts = Parts(scripts, root, hooks).ToList();
+        // Every part, a waiting one too, so a file with a part that can't be recorded stops before any of its parts runs.
+        if (parts.FirstOrDefault(p => p.Record.Length > MaxRecordName) is { } tooLong)
+        {
+            throw new DeploymentFailedException(
+                $"{tooLong.File}: its path is too long to record; keep it under {MaxRecordName - tooLong.Record.Length + tooLong.Name.Length} characters.");
+        }
+
         if (parts.FirstOrDefault(p => p.Slot != Slot.Data && recorded.TryGetValue(p.Record, out var hash) && !p.Unchanged(hash)) is { } changed)
         {
             throw new DeploymentFailedException($"{changed.File} changed after it ran. A one-off never changes once it has run anywhere; write a new one.");
@@ -343,12 +350,6 @@ public sealed partial class DataScripts : DeploymentPlanModifier
     /// <summary>The part's batches, then the batch that records it; the deployment's transaction holds them.</summary>
     private static List<string> Batches(Part part)
     {
-        if (part.Record.Length > MaxRecordName)
-        {
-            throw new DeploymentFailedException(
-                $"{part.File}: its path is too long to record; keep it under {MaxRecordName - part.Record.Length + part.Name.Length} characters.");
-        }
-
         var name = part.Record.Replace("'", "''");
         var label = (part.File + (part.Section is null ? "" : $" ({part.Section})")).Replace("'", "''");
         return

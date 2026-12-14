@@ -192,6 +192,19 @@ public class DataScriptTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task OneOff_WhoseHookPartCantBeRecorded_StopsTheDeployBeforeItsOtherPartsRun()
+    {
+        // Its post part's record fits in SQL Server's 128 characters; its after-release part's doesn't.
+        var path = $"Migrations/20990101-{new string('x', 87)}.sql";
+        var sql = $"--# post\n{Log}\nGO\n{Insert("too-long", "post")}\n\n--# after-release\n{Insert("too-long", "after-release")}";
+
+        var deploy = () => database.DeployAsync(Script(path, sql), hooks: ["after-release"]);
+
+        (await deploy.Should().ThrowAsync<DeploymentException>()).Which.Message.Should().Contain("too long to record");
+        (await RunsAsync("too-long")).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ADeployIncludingTheHooks_RunsTheirPartsLast_InTheOrderTheProjectDeclaresThem()
     {
         var scripts = new Dictionary<string, string>
