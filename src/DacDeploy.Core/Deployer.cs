@@ -85,9 +85,18 @@ public sealed partial class Deployer(DeploymentFiles files)
         return plan;
     }
 
-    /// <summary>Deploys the project to the target, refused unless DacFx's plan is <paramref name="plan"/>.</summary>
+    /// <summary>
+    /// Deploys the project to the target, refused unless <paramref name="plan"/> was made for it and DacFx's plan is
+    /// that plan.
+    /// </summary>
     public void Apply(DeploymentTarget target, Plan plan, Action<string>? log = null)
     {
+        if (plan.Target != target.Identity)
+        {
+            throw new DeploymentException(
+                $"The plan was made for {PlanTarget.Describe(plan.Target.Values)}, not {PlanTarget.Describe(target.Identity.Values)}. Plan again for this target.");
+        }
+
         if (plan.Hook is not null)
         {
             RequireDeclared(plan.Hook);

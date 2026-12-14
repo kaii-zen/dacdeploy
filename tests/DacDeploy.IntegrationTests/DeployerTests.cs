@@ -107,6 +107,19 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task Apply_RefusesAPlanMadeForAnotherTarget()
+    {
+        var planned = await EmptyDatabaseAsync();
+        var other = await EmptyDatabaseAsync();
+        var plan = Deployer.Plan(planned.Target);
+
+        var apply = () => Deployer.Apply(other.Target, plan);
+
+        apply.Should().Throw<DeploymentException>().WithMessage($"The plan was made for *Database {planned.Name}*, not *Database {other.Name}*. Plan again for this target.");
+        (await other.ScalarAsync<int>("SELECT COUNT(*) FROM sys.objects WHERE is_ms_shipped = 0")).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Plan_WithPrune_RefusesWhilePendingChangesRemain()
     {
         var database = await DeployedDatabaseAsync();
