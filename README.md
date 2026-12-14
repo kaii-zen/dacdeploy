@@ -96,7 +96,7 @@ everywhere. When a deploy doesn't stop the application, the previous version kee
 then, and undoes a repair run by `apply` for every row it writes in the meantime.
 
 Declare those moments in `dacdeploy.json` as the project's own hooks, in the order a release reaches them. Their names
-are letters, digits, `-`, `_` and `.`:
+are ASCII letters, digits, `-`, `_` and `.`:
 
 ```json
 {

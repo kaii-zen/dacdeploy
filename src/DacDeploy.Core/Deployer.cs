@@ -265,8 +265,8 @@ public sealed partial class Deployer(DeploymentFiles files)
     }
 
     /// <summary>
-    /// Refuses project hooks that couldn't be told apart: from dacdeploy's own, from each other, or from the rest of a
-    /// --# line or of the list the contributor gets.
+    /// Refuses project hooks that couldn't be told apart: from dacdeploy's own, from each other (in their records too,
+    /// whatever the database's collation), or from the rest of a --# line or of the list the contributor gets.
     /// </summary>
     private void RequireValidHooks()
     {
@@ -280,7 +280,7 @@ public sealed partial class Deployer(DeploymentFiles files)
 
             if (!HookName().IsMatch(hook))
             {
-                throw new DeploymentException($"The project's hook \"{hook}\" needs a name of letters, digits, '-', '_' and '.'.");
+                throw new DeploymentException($"The project's hook \"{hook}\" needs a name of ASCII letters, digits, '-', '_' and '.'.");
             }
         }
 
@@ -300,7 +300,7 @@ public sealed partial class Deployer(DeploymentFiles files)
         }
     }
 
-    [GeneratedRegex(@"^[\w.-]+\z")]
+    [GeneratedRegex(@"^[A-Za-z0-9_.-]+\z")]
     private static partial Regex HookName();
 
     private static string[] Split(string? list) =>

@@ -143,7 +143,8 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
     [Theory]
     [InlineData("post", "The project's hook \"post\" has the name of one of dacdeploy's own (pre, post): give it another name.")]
     [InlineData("Pre", "The project's hook \"Pre\" has the name of one of dacdeploy's own (pre, post): give it another name.")]
-    [InlineData("after release", "The project's hook \"after release\" needs a name of letters, digits, '-', '_' and '.'.")]
+    [InlineData("after release", "The project's hook \"after release\" needs a name of ASCII letters, digits, '-', '_' and '.'.")]
+    [InlineData("pháse", "The project's hook \"pháse\" needs a name of ASCII letters, digits, '-', '_' and '.'.")]
     [InlineData("stable,stable", "The project declares the hook \"stable\" more than once.")]
     public void Plan_RefusesHooksTheProjectCantDeclare(string hooks, string message)
     {
