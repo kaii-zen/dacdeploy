@@ -14,8 +14,9 @@ On top of what a plain DacFx publish does:
   it out keep working. `--prune` drops them, in a plan of its own once nothing else is pending.
 - **Data scripts run in the same deployment.** `Data/*.sql` (reference data) runs again whenever the file changes;
   `Migrations/*.sql` (one-offs) runs once. A one-off can split into a part that runs before the schema changes
-  (`--# pre`) and one that runs after (`--# post`). Each run is recorded on the database, so the plan lists only the
-  scripts still to run.
+  (`--# pre`) and one that runs after (`--# post`), and hold parts that wait for a later moment of the release, which
+  the project declares as its own hooks. Each run is recorded on the database, so the plan lists only the scripts still
+  to run.
 - **All or nothing.** Schema changes and data scripts run in one transaction: a failure leaves the database as it was.
 - **Logins stay out of files.** `dacdeploy login` saves them in your OS credential store (Keychain, Windows Credential
   Manager, Secret Service).
@@ -50,6 +51,7 @@ dacdeploy works on the `dacdeploy.json` in the current folder or the nearest fol
 | ---------------- | ---------------------------------------- |
 | `Project`        | the one `.sqlproj` next to dacdeploy.json |
 | `PublishProfile` | the project's name with `.publish.xml`    |
+| `Hooks`          | none (see [Hooks](#hooks))                |
 
 Paths are relative to `dacdeploy.json`. An environment's `Variables` are the SQLCMD variables to deploy with.
 
@@ -85,6 +87,56 @@ named them (`DataScripts:Data/Countries.sql`) is renamed by the next deploy, whi
 A script runs, and its record holds its SHA-256, with its `\r\n` line endings read as `\n`, so a checkout on Windows
 and one on macOS or Linux agree. dacdeploy 0.2.1 and earlier hashed the file's bytes, line endings included; the next
 deploy rehashes such a record, and lists it in its plan, without running its script again.
+
+### Hooks
+
+A one-off's `pre` and `post` parts run inside `apply`, around the schema changes. Some data changes have to wait for a
+later moment of the release, one only the release knows, such as once the new version of an application is live
+everywhere. When a deploy doesn't stop the application, the previous version keeps running on the new database until
+then, and undoes a repair run by `apply` for every row it writes in the meantime.
+
+Declare those moments in `dacdeploy.json` as the project's own hooks, in the order a release reaches them. Their names
+are ASCII letters, digits, `-`, `_` and `.`:
+
+```json
+{
+  "Hooks": ["after-release", "stable"]
+}
+```
+
+A one-off's part for a hook waits for it:
+
+```sql
+-- Totals were stored without tax until this release.
+
+--# after-release
+UPDATE dbo.[Order] SET Total = Subtotal + Tax WHERE Total <> Subtotal + Tax;
+```
+
+`plan` and `apply` leave it pending, and list it under the migrations waiting for their hook. Once the moment comes,
+run the hook:
+
+```sh
+dacdeploy plan -E prod --hook after-release --out after-release.plan.sql
+dacdeploy apply -E prod --plan after-release.plan.sql
+```
+
+A hook's plan runs every part still waiting for that hook, by file name, in one transaction, and records each one as it
+records a `pre` or `post` part. It's refused while anything else is pending, other hooks' parts aside, so it can't run
+ahead of the release's own `apply`.
+
+- A one-off holds each part at most once: `pre`, then `post`, then its hooks' parts. It may hold only a hook's part.
+- A part for a hook the project doesn't declare stops the plan, so a typo can't leave a part waiting for a hook nobody
+  runs. So does a hook named like one of dacdeploy's own (`pre`, `post`), so a hook never changes meaning when a later
+  dacdeploy adds one of its own.
+- By the time a hook runs, the new version may have been live for a while. Write its parts to find what needs fixing
+  from the data, and to leave alone what the new version wrote.
+- `--hook` runs every part waiting for that hook, whichever release brought it: roll releases out one at a time, so a
+  release's parts don't run before that release is live.
+
+An application that knows when a hook's moment has come can run it itself, with the `DacDeploy.Core` package (see
+[In tests](#in-tests)): `deployer.Apply(target, deployer.Plan(target, hook: "after-release"))`, the deployer's
+`DeploymentFiles` declaring the project's hooks.
 
 ### Your own environments, and environment variables
 
@@ -129,8 +181,8 @@ Without `--plan`, `apply` plans, shows the plan and asks before applying; `--yes
 
 | Command   | Options                                                                        |
 | --------- | ------------------------------------------------------------------------------ |
-| `plan`    | `--out <file>`, `--exit-code` (exit 2 when there are changes), `--prune`, `--verbose` |
-| `apply`   | `--plan <file>`, `--yes`, `--prune`, `--verbose`                               |
+| `plan`    | `--out <file>`, `--exit-code` (exit 2 when there are changes), `--prune`, `--hook <name>`, `--verbose` |
+| `apply`   | `--plan <file>`, `--yes`, `--prune`, `--hook <name>`, `--verbose`              |
 | `extract` | `--write` (replace the project's `Schema/dbo` with the database's schema), `--verbose` |
 | `login`   | `--read-only`                                                                  |
 | `environments` | lists the environments, where each is defined, and which logins it has, without connecting |
@@ -145,6 +197,13 @@ dacdeploy does:
 ```csharp
 var deployer = new Deployer(new DeploymentFiles(dacpacPath, profilePath, projectDirectory));
 deployer.Deploy(new DeploymentTarget("test", server, database, variables, user, password));
+```
+
+For a project with hooks, declare them, and include their parts to get the database in its final state at once:
+
+```csharp
+var deployer = new Deployer(new DeploymentFiles(dacpacPath, profilePath, projectDirectory) { Hooks = ["after-release", "stable"] });
+deployer.Deploy(target, includeHooks: true); // every hook's parts run last, hook by hook
 ```
 
 ## Releases

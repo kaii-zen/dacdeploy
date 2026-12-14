@@ -73,6 +73,23 @@ public class PlanFileTests
     }
 
     [Fact]
+    public void Write_APlanThatRunsAHook_NamesIt_AndReadsBackTheSame()
+    {
+        var plan = new Plan(Target)
+        {
+            Hook = "after-release",
+            HookMigrations = ["20261121-backfill.sql"],
+            WaitingForHooks = ["stable  20261122-drop-old-totals.sql"],
+            Fingerprint = "AB",
+        };
+
+        var saved = PlanFile.Write(plan);
+
+        saved.Should().Contain("\n-- Hook: after-release\n").And.Contain("\n-- Migrations to run for the after-release hook:\n--   20261121-backfill.sql\n");
+        PlanFile.Read(saved, "release.plan.sql", Target).Should().BeEquivalentTo(plan);
+    }
+
+    [Fact]
     public void Read_APlanSavedWithWindowsLineEndings_StillChecksOut()
     {
         var plan = PlanFile.Read(Saved("full").ReplaceLineEndings("\r\n"), "full.plan.sql", Target);

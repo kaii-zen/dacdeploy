@@ -107,6 +107,19 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task Apply_RefusesAPlanMadeForAnotherTarget()
+    {
+        var planned = await EmptyDatabaseAsync();
+        var other = await EmptyDatabaseAsync();
+        var plan = Deployer.Plan(planned.Target);
+
+        var apply = () => Deployer.Apply(other.Target, plan);
+
+        apply.Should().Throw<DeploymentException>().WithMessage($"The plan was made for *Database {planned.Name}*, not *Database {other.Name}*. Plan again for this target.");
+        (await other.ScalarAsync<int>("SELECT COUNT(*) FROM sys.objects WHERE is_ms_shipped = 0")).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Plan_WithPrune_RefusesWhilePendingChangesRemain()
     {
         var database = await DeployedDatabaseAsync();
@@ -116,6 +129,41 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
         var plan = () => Deployer.Plan(database.Target, prune: true);
 
         plan.Should().Throw<DeploymentException>().WithMessage("*changes are pending*");
+    }
+
+    [Fact]
+    public async Task Plan_ForAHook_RefusesWhileOtherChangesArePending()
+    {
+        var database = await EmptyDatabaseAsync();
+
+        var plan = () => SampleDatabaseFixture.Deployer(hooks: ["after-release"]).Plan(database.Target, hook: "after-release");
+
+        plan.Should().Throw<DeploymentException>().WithMessage("--hook runs only its hook's migrations, and other changes are pending.*");
+    }
+
+    [Theory]
+    [InlineData("after-release", "\"stable\" isn't one of the project's hooks (after-release).")]
+    [InlineData("", "\"stable\" isn't one of the project's hooks: it declares none.")]
+    public void Plan_RefusesAHookTheProjectDoesntDeclare(string hooks, string message)
+    {
+        var deployer = SampleDatabaseFixture.Deployer(hooks: hooks.Split(',', StringSplitOptions.RemoveEmptyEntries));
+
+        var plan = () => deployer.Plan(fixture.NewDatabase().Target, hook: "stable");
+
+        plan.Should().Throw<DeploymentException>().WithMessage(message);
+    }
+
+    [Theory]
+    [InlineData("post", "The project's hook \"post\" has the name of one of dacdeploy's own (pre, post): give it another name.")]
+    [InlineData("Pre", "The project's hook \"Pre\" has the name of one of dacdeploy's own (pre, post): give it another name.")]
+    [InlineData("after release", "The project's hook \"after release\" needs a name of ASCII letters, digits, '-', '_' and '.'.")]
+    [InlineData("pháse", "The project's hook \"pháse\" needs a name of ASCII letters, digits, '-', '_' and '.'.")]
+    [InlineData("stable,stable", "The project declares the hook \"stable\" more than once.")]
+    public void Plan_RefusesHooksTheProjectCantDeclare(string hooks, string message)
+    {
+        var plan = () => SampleDatabaseFixture.Deployer(hooks: hooks.Split(',')).Plan(fixture.NewDatabase().Target);
+
+        plan.Should().Throw<DeploymentException>().WithMessage(message);
     }
 
     private async Task<TestDatabase> EmptyDatabaseAsync()

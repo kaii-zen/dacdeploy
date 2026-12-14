@@ -10,8 +10,10 @@ namespace DacDeploy;
 /// its file changes, and one-offs once.
 /// <para>
 /// A one-off may split into a part that runs before the schema changes (<c>--# pre</c>) and one that runs after
-/// (<c>--# post</c>); one without either runs after. The order is: every pre part, the schema, <c>Data/</c>, every
-/// post part, each by file name.
+/// (<c>--# post</c>); one without either runs after. It may also hold a part for each of the project's own hooks
+/// (<see cref="HooksArgument"/>), which waits until a deployment runs that hook (<see cref="RunHooksArgument"/>). The
+/// order is: every pre part, the schema, <c>Data/</c>, every post part, then the hooks' parts, hook by hook in the
+/// order the project declares them, each by file name.
 /// </para>
 /// <para>
 /// Each part runs with its record, in the deployment's one transaction (see <see cref="RequireAllInTransaction"/>): an
@@ -36,6 +38,15 @@ public sealed partial class DataScripts : DeploymentPlanModifier
     /// <summary>A file listing the deployment's data scripts; without it, those in Data/ and Migrations/ under the root.</summary>
     public const string ManifestArgument = "DacDeploy.DataScripts.Manifest";
 
+    /// <summary>The project's own hooks, comma-separated, in the order it declares them.</summary>
+    public const string HooksArgument = "DacDeploy.DataScripts.Hooks";
+
+    /// <summary>The project's hooks whose parts this deployment runs, comma-separated; the other hooks' parts wait.</summary>
+    public const string RunHooksArgument = "DacDeploy.DataScripts.RunHooks";
+
+    /// <summary>dacdeploy's own hooks: the parts of a one-off that run before the schema changes and after them.</summary>
+    internal static readonly string[] BuiltInHooks = ["pre", "post"];
+
     private const int MaxRecordName = 128;
 
     private enum Slot
@@ -43,11 +54,13 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         Before,
         Data,
         After,
+        Hook,
     }
 
     /// <summary>
     /// A part of a script: <paramref name="File"/> is its path under the root ("Migrations/x.sql"), and
-    /// <paramref name="Name"/> its path inside its folder ("x.sql"), which its record names. <paramref name="Hash"/> is
+    /// <paramref name="Name"/> its path inside its folder ("x.sql"), which its record names. A one-off's
+    /// <paramref name="Section"/> is its hook: pre, post or one of the project's. <paramref name="Hash"/> is
     /// what its record holds, and <paramref name="OlderHashes"/> what older dacdeploys recorded for the same file.
     /// </summary>
     private sealed record Part(
@@ -73,6 +86,8 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         }
 
         var report = DeploymentReport.For(context.Arguments);
+        var hooks = Names(context.Arguments, HooksArgument);
+        var runHooks = Names(context.Arguments, RunHooksArgument);
         var steps = PlanSteps.All(context.PlanHandle);
         foreach (var drop in steps.OfType<DropElementStep>().Where(d => IsRecord(d.TargetElement)))
         {
@@ -101,13 +116,28 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         var scripts = context.Arguments.TryGetValue(ManifestArgument, out var manifest)
             ? DataScriptManifest.Read(manifest)
             : [.. DataScript.Conventional(root, DataScriptKind.ReferenceData), .. DataScript.Conventional(root, DataScriptKind.Migration)];
-        var parts = Parts(scripts, root).ToList();
+        var parts = Parts(scripts, root, hooks).ToList();
+        // Every part, a waiting one too, so a file with a part that can't be recorded stops before any of its parts runs.
+        if (parts.FirstOrDefault(p => p.Record.Length > MaxRecordName) is { } tooLong)
+        {
+            throw new DeploymentFailedException(
+                $"{tooLong.File}: its path is too long to record; keep it under {MaxRecordName - tooLong.Record.Length + tooLong.Name.Length} characters.");
+        }
+
         if (parts.FirstOrDefault(p => p.Slot != Slot.Data && recorded.TryGetValue(p.Record, out var hash) && !p.Unchanged(hash)) is { } changed)
         {
             throw new DeploymentFailedException($"{changed.File} changed after it ran. A one-off never changes once it has run anywhere; write a new one.");
         }
 
         var pending = parts.Where(p => !recorded.TryGetValue(p.Record, out var hash) || (p.Slot == Slot.Data && !p.Unchanged(hash))).ToList();
+        // A hook's parts wait for a deployment that runs it.
+        var waiting = pending.Where(p => p.Slot == Slot.Hook && !runHooks.Contains(p.Section!)).ToList();
+        pending = [.. pending.Except(waiting)];
+        foreach (var part in waiting.OrderBy(p => hooks.IndexOf(p.Section!)).ThenBy(p => p.Name, StringComparer.Ordinal))
+        {
+            report?.AddWaiting(part.Section!, part.Name);
+        }
+
         var rehash = parts.Where(p => recorded.TryGetValue(p.Record, out var hash) && hash != p.Hash && p.Unchanged(hash)).ToList();
         if (pending.Count > 0 || older.Count > 0 || rehash.Count > 0)
         {
@@ -127,10 +157,14 @@ public sealed partial class DataScripts : DeploymentPlanModifier
                 report?.AddRehash(part.Record);
             }
 
-            foreach (var part in pending.OrderBy(p => p.Slot).ThenBy(p => p.Name, StringComparer.Ordinal))
+            var order = pending
+                .OrderBy(p => p.Slot)
+                .ThenBy(p => p.Slot == Slot.Hook ? hooks.IndexOf(p.Section!) : 0)
+                .ThenBy(p => p.Name, StringComparer.Ordinal);
+            foreach (var part in order)
             {
                 AddBefore(context.PlanHandle, part.Slot == Slot.Before ? pre : end, new DeploymentScriptStep(Batches(part)));
-                report?.Add(new DataScriptPart(Enum.Parse<DataScriptSlot>(part.Slot.ToString()), part.Name));
+                report?.Add(new DataScriptPart(Enum.Parse<DataScriptSlot>(part.Slot.ToString()), part.Name, part.Slot == Slot.Hook ? part.Section : null));
             }
         }
 
@@ -192,6 +226,10 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         }
     }
 
+    /// <summary>The names a comma-separated argument lists; none without it.</summary>
+    private static List<string> Names(IDictionary<string, string> arguments, string name) =>
+        arguments.TryGetValue(name, out var names) ? [.. names.Split(',', StringSplitOptions.RemoveEmptyEntries)] : [];
+
     private static bool IsRecord(TSqlObject? element) =>
         element?.ObjectType == ExtendedProperty.TypeClass && DataScriptRecord.IsRecord(element.Name.Parts[^1]);
 
@@ -219,9 +257,9 @@ public sealed partial class DataScripts : DeploymentPlanModifier
 
     /// <summary>
     /// The scripts' parts: reference data whole, one-offs by their sections. <paramref name="root"/>, the project's
-    /// folder, is what messages give a script's path from.
+    /// folder, is what messages give a script's path from; <paramref name="hooks"/> are the project's own.
     /// </summary>
-    private static IEnumerable<Part> Parts(IReadOnlyList<DataScript> scripts, string root)
+    private static IEnumerable<Part> Parts(IReadOnlyList<DataScript> scripts, string root, List<string> hooks)
     {
         foreach (var script in scripts.Where(s => s.Kind == DataScriptKind.ReferenceData).OrderBy(s => s.Name, StringComparer.Ordinal))
         {
@@ -237,9 +275,15 @@ public sealed partial class DataScripts : DeploymentPlanModifier
             RequireDated(file);
             var bytes = File.ReadAllBytes(script.Path);
             var (hash, olderHashes) = (DataScriptRecord.Hash(bytes), DataScriptRecord.OlderHashes(bytes));
-            foreach (var (section, sql) in Sections(file, Text(script.Path)))
+            foreach (var (section, sql) in Sections(file, Text(script.Path), hooks))
             {
-                yield return new Part(file, script.Kind, script.Name, section, section == "pre" ? Slot.Before : Slot.After, hash, olderHashes, sql);
+                var slot = section switch
+                {
+                    "pre" => Slot.Before,
+                    "post" => Slot.After,
+                    _ => Slot.Hook,
+                };
+                yield return new Part(file, script.Kind, script.Name, section, slot, hash, olderHashes, sql);
             }
         }
     }
@@ -255,8 +299,11 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         }
     }
 
-    /// <summary>A one-off's parts: ("post", everything) without directives, else each directive's section.</summary>
-    private static List<(string Section, string Sql)> Sections(string file, string text)
+    /// <summary>
+    /// A one-off's parts: ("post", everything) without directives, else each directive's section: pre, then post, then
+    /// any of the project's <paramref name="hooks"/>, each at most once.
+    /// </summary>
+    private static List<(string Section, string Sql)> Sections(string file, string text, List<string> hooks)
     {
         var directives = Directive().Matches(text);
         if (directives.Count == 0)
@@ -274,11 +321,17 @@ public sealed partial class DataScripts : DeploymentPlanModifier
         for (var i = 0; i < directives.Count; i++)
         {
             var section = directives[i].Groups["directive"].Value.Trim();
-            var expected = sections.Count == 0 ? new[] { "pre", "post" } : ["post"];
-            if (!expected.Contains(section, StringComparer.Ordinal))
+            var valid = section switch
             {
+                "pre" => sections.Count == 0,
+                "post" => sections.TrueForAll(s => s.Section == "pre"),
+                _ => hooks.Contains(section) && !sections.Exists(s => s.Section == section),
+            };
+            if (!valid)
+            {
+                var then = hooks.Count == 0 ? "" : $", then --# <hook> for any of the project's hooks ({string.Join(", ", hooks)})";
                 throw new DeploymentFailedException(
-                    $"{file}: \"--#{directives[i].Groups["directive"].Value}\" isn't valid here. A one-off may have --# pre, then --# post, each at most once.");
+                    $"{file}: \"--#{directives[i].Groups["directive"].Value}\" isn't valid here. A one-off may have --# pre, then --# post{then}, each at most once.");
             }
 
             var start = directives[i].Index + directives[i].Length;
@@ -297,12 +350,6 @@ public sealed partial class DataScripts : DeploymentPlanModifier
     /// <summary>The part's batches, then the batch that records it; the deployment's transaction holds them.</summary>
     private static List<string> Batches(Part part)
     {
-        if (part.Record.Length > MaxRecordName)
-        {
-            throw new DeploymentFailedException(
-                $"{part.File}: its path is too long to record; keep it under {MaxRecordName - part.Record.Length + part.Name.Length} characters.");
-        }
-
         var name = part.Record.Replace("'", "''");
         var label = (part.File + (part.Section is null ? "" : $" ({part.Section})")).Replace("'", "''");
         return

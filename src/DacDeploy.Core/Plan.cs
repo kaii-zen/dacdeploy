@@ -40,6 +40,18 @@ public sealed record Plan(PlanTarget Target)
 
     public IReadOnlyList<string> MigrationsAfter { get; init; } = [];
 
+    /// <summary>The project hook whose migrations the plan runs, instead of the release's changes (plan --hook).</summary>
+    public string? Hook { get; init; }
+
+    /// <summary>The migrations to run for <see cref="Hook"/>, by file name.</summary>
+    public IReadOnlyList<string> HookMigrations { get; init; } = [];
+
+    /// <summary>
+    /// Migrations waiting for a project hook the plan doesn't run, with their hook ("after-release  20261120-x.sql");
+    /// they're left as they are.
+    /// </summary>
+    public IReadOnlyList<string> WaitingForHooks { get; init; } = [];
+
     /// <summary>Records named the older way, renamed as this deployment runs ("DataScripts:Data/x.sql → dacdeploy:data:x.sql").</summary>
     public IReadOnlyList<string> RecordsToRename { get; init; } = [];
 
@@ -56,9 +68,12 @@ public sealed record Plan(PlanTarget Target)
 
     public bool Changed =>
         SchemaChanges.Count > 0 || MigrationsBefore.Count > 0 || ReferenceData.Count > 0 || MigrationsAfter.Count > 0
-        || RecordsToRename.Count > 0 || RecordsToRehash.Count > 0;
+        || HookMigrations.Count > 0 || RecordsToRename.Count > 0 || RecordsToRehash.Count > 0;
 
-    /// <summary>The plan's lists, titled, in the order the plan does them; then what the target has that the project doesn't.</summary>
+    /// <summary>
+    /// The plan's lists, titled, in the order the plan does them; then what waits for a hook, and what the target has
+    /// that the project doesn't.
+    /// </summary>
     public IReadOnlyList<(string Title, IReadOnlyList<string> Items)> Sections =>
     [
         ("Records to rename from their older names", RecordsToRename),
@@ -67,6 +82,8 @@ public sealed record Plan(PlanTarget Target)
         ("Schema changes", SchemaChanges),
         ("Reference data to update", ReferenceData),
         ("Migrations to run after the schema changes", MigrationsAfter),
+        (Hook is null ? "Migrations to run for a hook" : $"Migrations to run for the {Hook} hook", HookMigrations),
+        ("Migrations waiting for their hook (run with --hook <hook>)", WaitingForHooks),
         (Prune
             ? "In the database but not in the project, dropped by this plan"
             : "In the database but not in the project, kept (drop with --prune)", NotInProject),

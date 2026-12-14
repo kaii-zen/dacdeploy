@@ -34,16 +34,18 @@ public static partial class PlanPrinter
         foreach (var (title, items) in plan.Sections.Where(section => section.Items.Count > 0))
         {
             text.Append($"\n{title}:\n");
-            if (ReferenceEquals(items, plan.SchemaChanges) || ReferenceEquals(items, plan.NotInProject))
+            if (ReferenceEquals(items, plan.SchemaChanges) || ReferenceEquals(items, plan.NotInProject) || ReferenceEquals(items, plan.WaitingForHooks))
             {
-                // Each line is a change, or a type for what's not in the project, and what it's to.
+                // Each line is a change, a type for what's not in the project, or a hook for what waits for it, and what
+                // it's to. A hook keeps its name as the project wrote it, and nothing runs while it waits.
                 var rows = items.Select(item => Columns().Split(item, 2)).Select(parts => (Kind: parts[0], What: parts.Length > 1 ? parts[1] : "")).ToList();
                 var width = rows.Max(row => row.Kind.Length);
-                var notInProjectMark = Mark(plan.Prune ? "drop" : null);
+                var waiting = ReferenceEquals(items, plan.WaitingForHooks);
+                var listMark = Mark(plan.Prune && !waiting ? "drop" : null);
                 foreach (var (kind, what) in rows)
                 {
-                    var symbol = ReferenceEquals(items, plan.SchemaChanges) ? Mark(kind.ToLowerInvariant()) : notInProjectMark;
-                    text.Append($"  {symbol} {kind.ToLowerInvariant().PadRight(width)}  {what}\n");
+                    var symbol = ReferenceEquals(items, plan.SchemaChanges) ? Mark(kind.ToLowerInvariant()) : listMark;
+                    text.Append($"  {symbol} {(waiting ? kind : kind.ToLowerInvariant()).PadRight(width)}  {what}\n");
                 }
             }
             else
@@ -64,10 +66,13 @@ public static partial class PlanPrinter
     /// <summary>The text in an ANSI style (a colour, or 1 for bold) when colouring.</summary>
     public static string Styled(string text, string code, bool color) => color ? $"\u001b[{code}m{text}\u001b[0m" : text;
 
-    /// <summary>One line counting what the plan does, then what it leaves or drops that isn't in the project.</summary>
+    /// <summary>
+    /// One line counting what the plan does, then what waits for a hook, and what it leaves or drops that isn't in the
+    /// project.
+    /// </summary>
     private static string Summary(Plan plan)
     {
-        var scripts = plan.MigrationsBefore.Count + plan.ReferenceData.Count + plan.MigrationsAfter.Count;
+        var scripts = plan.MigrationsBefore.Count + plan.ReferenceData.Count + plan.MigrationsAfter.Count + plan.HookMigrations.Count;
         var counts = new[]
         {
             (plan.SchemaChanges.Count, One: "schema change", Many: "schema changes"),
@@ -77,6 +82,11 @@ public static partial class PlanPrinter
         };
         var done = string.Join(", ", counts.Where(c => c.Count > 0).Select(c => $"{c.Count} {(c.Count == 1 ? c.One : c.Many)}"));
         var summary = done.Length > 0 ? $"{done}." : "Nothing to apply.";
+        if (plan.WaitingForHooks.Count is var waiting and > 0)
+        {
+            summary += $" {waiting} {(waiting == 1 ? "script" : "scripts")} waiting for their hook.";
+        }
+
         if (plan.NotInProject.Count is var kept and > 0)
         {
             summary += $" {kept} {(kept == 1 ? "object" : "objects")} not in the project {(plan.Prune ? "dropped" : "kept")}.";

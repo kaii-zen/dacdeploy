@@ -57,34 +57,41 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
 
         Option<bool> Prune(string description) => new("--prune") { Description = description };
 
+        Option<string> Hook(string description) => new("--hook") { Description = description, HelpName = "name" };
+
         var plan = new Command("plan", "Show what applying would do");
         var planEnvironment = Environment();
         var outFile = new Option<string>("--out") { Description = "Also save the plan, with the SQL it runs, to review and then apply", HelpName = "file" };
         var exitCode = new Option<bool>("--exit-code") { Description = "Exit 2 instead of 0 when there are changes" };
         var planPrune = Prune("Plan to drop what the database has and the project doesn't");
+        var planHook = Hook("Plan to run the migrations waiting for this project hook, once nothing else is pending");
         var planVerbose = Verbose();
         plan.Options.Add(planEnvironment);
         plan.Options.Add(outFile);
         plan.Options.Add(exitCode);
         plan.Options.Add(planPrune);
+        plan.Options.Add(planHook);
         plan.Options.Add(planVerbose);
         plan.SetAction(result => Guarded(() => Plan(
-            result.GetValue(planEnvironment), result.GetValue(outFile), result.GetValue(exitCode), result.GetValue(planPrune), result.GetValue(planVerbose))));
+            result.GetValue(planEnvironment), result.GetValue(outFile), result.GetValue(exitCode), result.GetValue(planPrune),
+            result.GetValue(planHook), result.GetValue(planVerbose))));
 
         var apply = new Command("apply", "Apply a saved plan (--plan); without one, plan, ask, then apply");
         var applyEnvironment = Environment();
         var planOption = new Option<string>("--plan") { Description = "A plan saved with plan --out, to apply exactly that plan", HelpName = "file" };
         var yes = new Option<bool>("--yes", "-y") { Description = "Without --plan, apply without asking" };
         var applyPrune = Prune("Without --plan, also drop what the database has and the project doesn't");
+        var applyHook = Hook("Without --plan, run the migrations waiting for this project hook, once nothing else is pending");
         var applyVerbose = Verbose();
         apply.Options.Add(applyEnvironment);
         apply.Options.Add(planOption);
         apply.Options.Add(yes);
         apply.Options.Add(applyPrune);
+        apply.Options.Add(applyHook);
         apply.Options.Add(applyVerbose);
         apply.SetAction(result => Guarded(() => Apply(
             result.GetValue(applyEnvironment), result.GetValue(planOption), result.GetValue(yes),
-            result.GetValue(applyPrune), result.GetValue(applyVerbose))));
+            result.GetValue(applyPrune), result.GetValue(applyHook), result.GetValue(applyVerbose))));
 
         var extract = new Command("extract", "Show how the database's schema differs from the project's Schema/dbo");
         var extractEnvironment = Environment();
@@ -134,12 +141,12 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
         }
     }
 
-    private int Plan(string? environmentName, string? outPath, bool exitCode, bool prune, bool verbose)
+    private int Plan(string? environmentName, string? outPath, bool exitCode, bool prune, string? hook, bool verbose)
     {
         var project = host.Project();
         var savePath = outPath is null ? null : Path.GetFullPath(outPath);
         var target = Target(environmentName, readOnly: true);
-        var plan = Deployer(project, host.Build(verbose)).Plan(target, prune, Log(verbose));
+        var plan = Deployer(project, host.Build(verbose)).Plan(target, prune, Log(verbose), hook);
         output.Write(PlanPrinter.Show(plan, host.Terminal.Colour));
         if (savePath is not null)
         {
@@ -149,7 +156,7 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
         return plan.Changed && exitCode ? 2 : 0;
     }
 
-    private int Apply(string? environmentName, string? planPath, bool yes, bool prune, bool verbose)
+    private int Apply(string? environmentName, string? planPath, bool yes, bool prune, string? hook, bool verbose)
     {
         var project = host.Project();
         var path = planPath is null ? null : Path.GetFullPath(planPath);
@@ -170,7 +177,7 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
         else
         {
             deployer = Deployer(project, host.Build(verbose));
-            plan = deployer.Plan(target, prune, Log(verbose));
+            plan = deployer.Plan(target, prune, Log(verbose), hook);
             output.Write(PlanPrinter.Show(plan, host.Terminal.Colour));
             if (!plan.Changed)
             {
@@ -457,7 +464,7 @@ public sealed class Tool(TextWriter output, TextWriter errors, ToolHost host)
     }
 
     private static Deployer Deployer(DatabaseProject project, BuiltProject built) =>
-        new(new DeploymentFiles(built.DacpacPath, project.ProfilePath, project.Directory, built.DataScripts));
+        new(new DeploymentFiles(built.DacpacPath, project.ProfilePath, project.Directory, built.DataScripts) { Hooks = project.Hooks });
 
     private Action<string>? Log(bool verbose) => verbose ? errors.WriteLine : null;
 

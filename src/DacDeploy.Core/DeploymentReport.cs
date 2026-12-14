@@ -19,6 +19,7 @@ public sealed class DeploymentReport : IDisposable
     private readonly List<DataScriptPart> dataScripts = [];
     private readonly List<(string Older, string Name)> recordsToRename = [];
     private readonly List<string> recordsToRehash = [];
+    private readonly List<(string Hook, string Name)> waitingForHooks = [];
 
     public DeploymentReport() => Open[id] = this;
 
@@ -43,6 +44,12 @@ public sealed class DeploymentReport : IDisposable
     /// <summary><see cref="DataScripts"/>: the records holding a hash an older dacdeploy took, which it rehashes.</summary>
     public IReadOnlyList<string> RecordsToRehash => recordsToRehash;
 
+    /// <summary>
+    /// <see cref="DataScripts"/>: the parts waiting for a project hook this deployment doesn't run, with their hook,
+    /// hook by hook in the order the project declares them.
+    /// </summary>
+    public IReadOnlyList<(string Hook, string Name)> WaitingForHooks => waitingForHooks;
+
     public void Dispose() => Open.TryRemove(id, out _);
 
     internal void Add(NotInProjectItem item) => notInProject.Add(item);
@@ -52,6 +59,8 @@ public sealed class DeploymentReport : IDisposable
     internal void AddRename(string older, string name) => recordsToRename.Add((older, name));
 
     internal void AddRehash(string name) => recordsToRehash.Add(name);
+
+    internal void AddWaiting(string hook, string name) => waitingForHooks.Add((hook, name));
 
     internal void AddRewrittenTable(string table) => rewrittenTables.Add(table);
 
@@ -66,13 +75,20 @@ public sealed class DeploymentReport : IDisposable
 /// <param name="MadeNullable">A kept NOT NULL column without a default, made nullable so inserts leaving it out work.</param>
 public sealed record NotInProjectItem(string Type, string Name, bool Dropped, bool MadeNullable);
 
-/// <summary>Where a data script part runs: before the schema changes, as reference data, or after them.</summary>
+/// <summary>
+/// Where a data script part runs: before the schema changes, as reference data, after them, or once the schema changes
+/// and the rest have run, for the project hook the deployment runs.
+/// </summary>
 public enum DataScriptSlot
 {
     Before,
     Data,
     After,
+    Hook,
 }
 
-/// <summary>A data script part a deployment runs, by its name inside its folder ("20261120-backfill.sql"), what its record names.</summary>
-public sealed record DataScriptPart(DataScriptSlot Slot, string Name);
+/// <summary>
+/// A data script part a deployment runs, by its name inside its folder ("20261120-backfill.sql"), what its record names;
+/// a part of a project hook's with its <paramref name="Hook"/>.
+/// </summary>
+public sealed record DataScriptPart(DataScriptSlot Slot, string Name, string? Hook = null);
