@@ -23,17 +23,29 @@ public sealed class TestDatabase(SampleDatabaseFixture server)
     /// <summary>
     /// Deploys SampleDatabase into this database, creating it on first use. <paramref name="extraScripts"/> (path such as
     /// "Migrations/20990101-test.sql", to content) are added to its data scripts, or replace one, for this deploy only.
+    /// The project declares <paramref name="hooks"/>; with <paramref name="includeHooks"/>, their parts run too.
     /// </summary>
     /// <exception cref="DeploymentException">The deploy failed or was refused.</exception>
-    public async Task DeployAsync(IReadOnlyDictionary<string, string>? extraScripts = null)
+    public async Task DeployAsync(
+        IReadOnlyDictionary<string, string>? extraScripts = null, IReadOnlyList<string>? hooks = null, bool includeHooks = false)
     {
         await CreateAsync();
         if (extraScripts is not { Count: > 0 })
         {
-            await Task.Run(() => SampleDatabaseFixture.Deployer().Deploy(Target));
+            await Task.Run(() => SampleDatabaseFixture.Deployer(hooks: hooks).Deploy(Target, includeHooks: includeHooks));
             return;
         }
 
+        await WithScriptsAsync(
+            extraScripts, root => Task.Run(() => SampleDatabaseFixture.Deployer(root, hooks).Deploy(Target, includeHooks: includeHooks)));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="use"/> on a folder of its own holding SampleDatabase's data scripts with
+    /// <paramref name="extraScripts"/>, as <see cref="DeployAsync"/> takes them, then deletes the folder.
+    /// </summary>
+    public static async Task WithScriptsAsync(IReadOnlyDictionary<string, string> extraScripts, Func<string, Task> use)
+    {
         var root = Directory.CreateTempSubdirectory("SampleDataScripts");
         try
         {
@@ -50,7 +62,7 @@ public sealed class TestDatabase(SampleDatabaseFixture server)
                 await File.WriteAllTextAsync(file, content);
             }
 
-            await Task.Run(() => SampleDatabaseFixture.Deployer(root.FullName).Deploy(Target));
+            await use(root.FullName);
         }
         finally
         {

@@ -54,6 +54,12 @@ public sealed class CommandLineTests
     public void ACommandsHelp_ListsItsOptions() =>
         Run("plan", "--help").Output.Should().Contain("--out").And.Contain("--exit-code").And.Contain("--prune").And.Contain("--environment");
 
+    [Theory]
+    [InlineData("plan")]
+    [InlineData("apply")]
+    public void PlanAndApply_TakeAHook(string command) =>
+        Run(command, "--help").Output.Should().Contain("--hook <name>");
+
     [Fact]
     public void Version_IsShown()
     {

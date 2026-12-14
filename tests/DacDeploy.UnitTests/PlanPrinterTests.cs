@@ -39,4 +39,31 @@ public class PlanPrinterTests
         PlanPrinter.Show(plan, color: false).Should().EndWith(
             "\nRecords to rehash so line endings don't count:\n  ~ dacdeploy:data:Settings.sql\n\n1 record to rehash.\n");
     }
+
+    [Fact]
+    public void Show_APlanThatRunsAHook_ListsItsMigrationsToRun()
+    {
+        var plan = new Plan(Target) { Hook = "after-release", HookMigrations = ["20261121-backfill.sql"], Fingerprint = "AB" };
+
+        plan.Changed.Should().BeTrue();
+        PlanPrinter.Show(plan, color: false).Should().EndWith(
+            "\nMigrations to run for the after-release hook:\n  > 20261121-backfill.sql\n\n1 script to run.\n");
+    }
+
+    [Fact]
+    public void Show_MigrationsWaitingForTheirHook_ListsThemByHook_WithNothingToApply()
+    {
+        var plan = new Plan(Target)
+        {
+            WaitingForHooks = ["after-release  20261121-backfill.sql", "Stable         20261122-drop-old-totals.sql"],
+            Fingerprint = "AB",
+        };
+
+        plan.Changed.Should().BeFalse();
+        PlanPrinter.Show(plan, color: false).Should().EndWith(
+            "\nMigrations waiting for their hook (run with --hook <hook>):\n" +
+            "    after-release  20261121-backfill.sql\n" +
+            "    Stable         20261122-drop-old-totals.sql\n" +
+            "\nNothing to apply. 2 scripts waiting for their hook.\n");
+    }
 }

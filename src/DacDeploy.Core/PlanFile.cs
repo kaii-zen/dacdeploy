@@ -16,6 +16,7 @@ public static partial class PlanFile
 {
     private const string Title = "-- dacdeploy plan.";
     private const string PruneKey = "Prune";
+    private const string HookKey = "Hook";
     private const string FingerprintKey = "Fingerprint";
 
     public static string Write(Plan plan)
@@ -25,6 +26,11 @@ public static partial class PlanFile
         if (plan.Prune)
         {
             lines.Add($"-- {PruneKey}: yes");
+        }
+
+        if (plan.Hook is not null)
+        {
+            lines.Add($"-- {HookKey}: {plan.Hook}");
         }
 
         lines.Add($"-- {FingerprintKey}: {plan.Fingerprint}");
@@ -84,6 +90,7 @@ public static partial class PlanFile
         }
 
         var prune = Take(plannedFor, PruneKey) == "yes";
+        var hook = Take(plannedFor, HookKey) is { Length: > 0 } name ? name : null;
         var fingerprint = Take(plannedFor, FingerprintKey) ?? "";
         if (fingerprint.Length == 0)
         {
@@ -96,19 +103,22 @@ public static partial class PlanFile
                 $"{path} was planned for {PlanTarget.Describe(plannedFor)}, not {PlanTarget.Describe(target.Values)}. Plan again for this target.");
         }
 
-        var lists = new Plan(target) { Prune = prune }.Sections
+        var lists = new Plan(target) { Prune = prune, Hook = hook }.Sections
             .Select(section => (IReadOnlyList<string>)(sections.GetValueOrDefault(section.Title) ?? []))
             .ToList();
         return new Plan(target)
         {
             Prune = prune,
+            Hook = hook,
             RecordsToRename = lists[0],
             RecordsToRehash = lists[1],
             MigrationsBefore = lists[2],
             SchemaChanges = lists[3],
             ReferenceData = lists[4],
             MigrationsAfter = lists[5],
-            NotInProject = lists[6],
+            HookMigrations = lists[6],
+            WaitingForHooks = lists[7],
+            NotInProject = lists[8],
             Sql = sql,
             Fingerprint = fingerprint,
         };

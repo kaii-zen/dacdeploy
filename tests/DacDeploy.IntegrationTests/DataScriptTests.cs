@@ -143,6 +143,70 @@ public class DataScriptTests(SampleDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task HookParts_WaitForTheirHook_ThenRunOnceWhenItRuns()
+    {
+        var scripts = new Dictionary<string, string>
+        {
+            ["Migrations/20990101-hooked.sql"] = $"""
+                --# post
+                {Log}
+                GO
+                {Insert("hooked", "post")}
+
+                --# after-release
+                {Insert("hooked", "after-release")}
+                """,
+            ["Migrations/20990102-later.sql"] = $"--# stable\n{Insert("later", "stable")}",
+        };
+        await database.CreateAsync();
+
+        await TestDatabase.WithScriptsAsync(scripts, async root =>
+        {
+            var deployer = SampleDatabaseFixture.Deployer(root, hooks: ["after-release", "stable"]);
+            await Task.Run(() => deployer.Deploy(database.Target), TestContext.Current.CancellationToken);
+            (await RunsAsync("hooked")).Should().Equal("post");
+            var plan = deployer.Plan(database.Target);
+            plan.Changed.Should().BeFalse();
+            plan.WaitingForHooks.Should().Equal("after-release  20990101-hooked.sql", "stable         20990102-later.sql");
+
+            // Its own hook's parts only, the other hook's still waiting; applied as apply --plan reads it back.
+            var hook = deployer.Plan(database.Target, hook: "after-release");
+            hook.HookMigrations.Should().Equal("20990101-hooked.sql");
+            hook.WaitingForHooks.Should().Equal("stable  20990102-later.sql");
+            deployer.Apply(database.Target, PlanFile.Read(PlanFile.Write(hook), "hook.plan.sql", database.Target.Identity));
+
+            (await RunsAsync("hooked")).Should().Equal("post", "after-release");
+            (await RunsAsync("later")).Should().BeEmpty();
+            (await database.RecordsAsync()).Should().Contain("dacdeploy:migration:20990101-hooked.sql#after-release");
+            deployer.Plan(database.Target, hook: "after-release").Changed.Should().BeFalse();
+        });
+    }
+
+    [Fact]
+    public async Task HookPart_ForAHookTheProjectDoesntDeclare_StopsTheDeploy()
+    {
+        // A typo of the project's after-release.
+        var deploy = () => database.DeployAsync(Script("Migrations/20990101-typo.sql", "--# after-relase\nSELECT 1;"), hooks: ["after-release"]);
+
+        (await deploy.Should().ThrowAsync<DeploymentException>()).Which.Message.Should().Contain("isn't valid here").And.Contain("(after-release)");
+    }
+
+    [Fact]
+    public async Task ADeployIncludingTheHooks_RunsTheirPartsLast_InTheOrderTheProjectDeclaresThem()
+    {
+        var scripts = new Dictionary<string, string>
+        {
+            ["Migrations/20990101-stable.sql"] = $"--# stable\n{Insert("including-hooks", "stable")}",
+            ["Migrations/20990102-after-release.sql"] = $"--# after-release\n{Insert("including-hooks", "after-release")}",
+            ["Migrations/20990103-post.sql"] = $"{Log}\nGO\n{Insert("including-hooks", "post")}",
+        };
+
+        await database.DeployAsync(scripts, hooks: ["after-release", "stable"], includeHooks: true);
+
+        (await RunsAsync("including-hooks")).Should().Equal("post", "after-release", "stable");
+    }
+
+    [Fact]
     public async Task AFailingDeploy_LeavesTheDatabaseAsItWas()
     {
         // The project indexes Ticket by Owner; indexed by Status here, the deploy has to drop the index and create it again.

@@ -22,6 +22,31 @@ public sealed class DatabaseProjectTests : IDisposable
         project.ProfilePath.Should().Be(Path.Combine(root.FullName, "db", "Shop.publish.xml"));
         project.Directory.Should().Be(Path.Combine(root.FullName, "db"));
         project.UserSecretsId.Should().BeNull();
+        project.Hooks.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Find_ReadsTheHooksDacdeployJsonDeclares()
+    {
+        Write("dacdeploy.json", /*lang=json*/ """{ "Hooks": ["after-release", "stable"] }""");
+        Write("Shop.sqlproj", "<Project />");
+        Write("Shop.publish.xml", "<Project />");
+
+        DatabaseProject.Find(root.FullName).Hooks.Should().Equal("after-release", "stable");
+    }
+
+    [Theory]
+    [InlineData(/*lang=json*/ """{ "Hooks": "after-release" }""")]
+    [InlineData(/*lang=json*/ """{ "Hooks": [["after-release"]] }""")]
+    public void Find_WithHooksThatArentAListOfNames_SaysHowToDeclareThem(string settings)
+    {
+        Write("dacdeploy.json", settings);
+        Write("Shop.sqlproj", "<Project />");
+        Write("Shop.publish.xml", "<Project />");
+
+        var find = () => DatabaseProject.Find(root.FullName);
+
+        find.Should().Throw<ToolException>().WithMessage("\"Hooks\" in dacdeploy.json lists the project's hooks by name, such as [\"after-release\"].");
     }
 
     [Fact]

@@ -9,6 +9,7 @@ namespace DacDeploy.Cli;
 /// its <c>Project</c> (by default the one .sqlproj next to dacdeploy.json) and its <c>PublishProfile</c> (by default the
 /// project's name with .publish.xml), relative to dacdeploy.json. Your own environments are in the user secrets the
 /// project file's <c>&lt;UserSecretsId&gt;</c> names (or, before that, dacdeploy.json's <c>UserSecretsId</c>), if any.
+/// Its own hooks are dacdeploy.json's <c>Hooks</c>.
 /// </summary>
 /// <param name="ProjectPath">The .sqlproj.</param>
 /// <param name="ProfilePath">The publish profile.</param>
@@ -21,6 +22,9 @@ public sealed record DatabaseProject(string ProjectPath, string ProfilePath, str
 
     /// <summary>The dacdeploy.json naming the project, read as configuration too.</summary>
     public string? SettingsPath { get; init; }
+
+    /// <summary>The project's own hooks, in the order a release reaches them (<c>"Hooks": ["after-release"]</c>).</summary>
+    public IReadOnlyList<string> Hooks { get; init; } = [];
 
     /// <exception cref="ToolException">No dacdeploy.json, or no single project or publish profile it leads to.</exception>
     public static DatabaseProject Find(string startDirectory)
@@ -55,7 +59,29 @@ public sealed record DatabaseProject(string ProjectPath, string ProfilePath, str
         }
 
         var userSecretsId = UserSecretsIdIn(projectPath) ?? Setting("UserSecretsId");
-        return new DatabaseProject(projectPath, profilePath, userSecretsId) { SettingsPath = settingsPath };
+        return new DatabaseProject(projectPath, profilePath, userSecretsId) { SettingsPath = settingsPath, Hooks = HooksIn(settings.RootElement) };
+    }
+
+    /// <summary>The hooks dacdeploy.json declares by name, its <c>Hooks</c> named in any case.</summary>
+    private static List<string> HooksIn(JsonElement settings)
+    {
+        var hooks = settings.ValueKind == JsonValueKind.Object
+            ? settings.EnumerateObject()
+                .Where(property => property.Name.Equals("Hooks", StringComparison.OrdinalIgnoreCase))
+                .Select(property => property.Value)
+                .LastOrDefault()
+            : default;
+        if (hooks.ValueKind == JsonValueKind.Undefined)
+        {
+            return [];
+        }
+
+        if (hooks.ValueKind != JsonValueKind.Array || hooks.EnumerateArray().Any(hook => hook.ValueKind != JsonValueKind.String))
+        {
+            throw new ToolException($"\"Hooks\" in {SettingsFile} lists the project's hooks by name, such as [\"after-release\"].");
+        }
+
+        return [.. hooks.EnumerateArray().Select(hook => hook.GetString()!)];
     }
 
     /// <summary>
