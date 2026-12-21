@@ -6,7 +6,7 @@ namespace DacDeploy.IntegrationTests;
 /// <summary>A SQL Server container, with admin (sa) connections to it.</summary>
 public class SqlServerFixture : IAsyncLifetime
 {
-    private readonly MsSqlContainer container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04")
+    private readonly MsSqlContainer container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2025-CU11-GDR1-ubuntu-24.04")
         // SQL Server otherwise treats 80% of the Docker VM's memory as its own, so a few test containers on one machine
         // starve it. 2 GB is the least SQL Server supports; test databases are small.
         .WithEnvironment("MSSQL_MEMORY_LIMIT_MB", "2048")
