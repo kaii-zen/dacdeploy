@@ -1,3 +1,6 @@
+using Microsoft.SqlServer.Dac;
+using Microsoft.SqlServer.Dac.Model;
+
 namespace DacDeploy.IntegrationTests;
 
 /// <summary>
@@ -12,6 +15,25 @@ public sealed class SampleDatabaseFixture : SqlServerFixture
     public static string Directory => Path.Combine(AppContext.BaseDirectory, "SampleDatabase");
 
     public static string DacpacPath => Path.Combine(Directory, "SampleDatabase.dacpac");
+
+    /// <summary>The sample built for <paramref name="platform"/> instead of its own, as a dacpac next to its own.</summary>
+    public static string DacpacFor(SqlServerVersion platform)
+    {
+        using var sample = TSqlModel.LoadFromDacpac(DacpacPath, new ModelLoadOptions());
+        using var model = new TSqlModel(platform, sample.CopyModelOptions());
+        foreach (var item in sample.GetObjects(DacQueryScopes.UserDefined))
+        {
+            if (item.TryGetScript(out var script))
+            {
+                model.AddObjects(script);
+            }
+        }
+
+        var path = Path.Combine(Directory, $"SampleDatabase.{platform}.dacpac");
+        File.Delete(path);
+        DacPackageExtensions.BuildPackage(path, model, new PackageMetadata { Name = "SampleDatabase" });
+        return path;
+    }
 
     /// <summary>The sample's publish profile.</summary>
     public static string ProfilePath => Path.Combine(Directory, "SampleDatabase.publish.xml");

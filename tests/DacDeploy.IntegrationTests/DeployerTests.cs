@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.SqlServer.Dac.Model;
 
 namespace DacDeploy.IntegrationTests;
 
@@ -48,6 +49,19 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
         Deployer.Plan(database.Target).Changed.Should().BeFalse();
         (await database.ScalarAsync<int>("SELECT COUNT(*) FROM sys.extended_properties WHERE class = 0 AND name = N'dacdeploy:data:Settings.sql'"))
             .Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Apply_DeploysAProjectThatTargetsSqlServer2025()
+    {
+        var database = await EmptyDatabaseAsync();
+        var deployer = new Deployer(new DeploymentFiles(
+            SampleDatabaseFixture.DacpacFor(SqlServerVersion.Sql170), SampleDatabaseFixture.ProfilePath, SampleDatabaseFixture.Directory));
+
+        deployer.Apply(database.Target, deployer.Plan(database.Target));
+
+        deployer.Plan(database.Target).Changed.Should().BeFalse();
+        (await database.ScalarAsync<int>("SELECT COUNT(*) FROM sys.tables WHERE name = N'Item'")).Should().Be(1);
     }
 
     [Fact]
