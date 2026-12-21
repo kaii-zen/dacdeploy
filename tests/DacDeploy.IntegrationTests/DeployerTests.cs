@@ -61,7 +61,10 @@ public sealed class DeployerTests(SampleDatabaseFixture fixture)
         deployer.Apply(database.Target, deployer.Plan(database.Target));
 
         deployer.Plan(database.Target).Changed.Should().BeFalse();
-        (await database.ScalarAsync<int>("SELECT COUNT(*) FROM sys.tables WHERE name = N'Item'")).Should().Be(1);
+        (await database.ScalarAsync<int>("SELECT COUNT(*) FROM sys.tables WHERE name IN (N'Heap', N'Item', N'Setting', N'Ticket')"))
+            .Should().Be(4);
+        (await database.ScalarAsync<int>("SELECT COUNT(*) FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.Ticket') AND name = N'IX_Ticket_Owner'"))
+            .Should().Be(1);
     }
 
     [Fact]
